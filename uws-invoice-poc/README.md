@@ -42,6 +42,10 @@ Demo companies and POs are at the bottom of `apps/api/sql/001_init.sql`.
 Only page 1 is read; the guard is told when there are more pages and must add the other items by hand. PDFs with a password and Word/Excel files are refused with a message.
 OCR service tests: `pip install -r requirements-dev.txt`, then `python -m pytest` in `apps/ocr`.
 
+## Labels and dates it understands
+A label and its value can be in separate boxes or the same one ("Invoice No. 1213 Dated 18-Dec-26"), for the invoice number and date, PO, vehicle and e-way bill numbers. Label names are in `packages/domain/src/labels.ts`.
+Dates can be `18-Dec-26`, `25th Jan 2016`, `January 25, 2016` or `2016-01-25`. Dates in numbers only are day/month/year.
+
 ## How the item list gets its status
 - **ok**: the item amounts add up to the total before tax (within 1 rupee), or the QR item count matches, and nothing disagrees
 - **check**: anything else. The guard must count the items and confirm. Changing a row afterwards asks again

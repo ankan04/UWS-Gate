@@ -2,7 +2,7 @@ import { compact } from "./formats";
 import { Field, OcrLine, OcrResult } from "./types";
 
 /** One value from one read of the page. */
-export interface Read { value: string; conf: number; line: OcrLine; doubt?: string }
+export interface Read { value: string; conf: number; line: OcrLine; doubt?: string; /** Other values the same read offers. */ others?: string[] }
 
 export const empty = (): Field => ({ value: "", status: "missing", source: "none", alternatives: [] });
 
@@ -22,5 +22,7 @@ export function vote(reads: Read[], ocr: OcrResult, same: (s: string) => string 
   const note = doubt ?? (ranked.length > 1 ? "Read differently each time" : reads.length < 2 ? "Read only once" : undefined);
   const { x0, y0, x1, y1 } = ranked[0][0].line;
   const box = { x: x0 / ocr.width, y: y0 / ocr.height, w: (x1 - x0) / ocr.width, h: (y1 - y0) / ocr.height };
-  return { box, value: show(ranked[0]), status: note ? "check" : "ok", source: "ocr", note, alternatives: ranked.slice(1).map(show) };
+  const value = show(ranked[0]);
+  const alternatives = [...new Set([...ranked.slice(1).map(show), ...reads.flatMap((r) => r.others ?? [])])].filter((a) => a !== value);
+  return { box, value: show(ranked[0]), status: note ? "check" : "ok", source: "ocr", note, alternatives };
 }

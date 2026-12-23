@@ -55,15 +55,25 @@ export function parseVehicle(line: string): string | null {
   return null;
 }
 
-const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-/** Returns YYYY-MM-DD. */
+const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+/** 1 to 12, or 0. Accepts "Jan", "Sept", "January" and misreads such as "0CT". */
+function monthOf(text: string): number {
+  const t = text.replace(/0/g, "O").replace(/5/g, "S");
+  const i = MONTHS.findIndex((m) => m.startsWith(t.slice(0, 3)));
+  return i >= 0 && similarity(t, MONTHS[i].slice(0, t.length)) >= 0.6 ? i + 1 : 0;
+}
+/** Returns YYYY-MM-DD. Dates in numbers only are day/month/year, except year-first ones. */
 export function parseDate(line: string): string | null {
   const t = line.toUpperCase().replace(/\s/g, "");
   let d: number, m: number, y: number;
   const num = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4}|\d{2})$/);
-  const mon = t.match(/^(\d{1,2})[\/.\-]([A-Z0-9]{3})[A-Z]*[\/.\-](\d{4}|\d{2})$/);
+  const iso = t.match(/^(\d{4})[\/.\-](\d{1,2})[\/.\-](\d{1,2})$/);
+  const dayFirst = t.match(/^(\d{1,2})(?:ST|ND|RD|TH)?[\/.,\-]*([A-Z05]{3}[A-Z]*)[\/.,'\-]*(\d{4}|\d{2})$/);
+  const monthFirst = t.match(/^([A-Z05]{3}[A-Z]*)[\/.\-]*(\d{1,2})(?:ST|ND|RD|TH)?[\/.,\-]*(\d{4})$/);
   if (num) [d, m, y] = [+num[1], +num[2], +num[3]];
-  else if (mon) [d, m, y] = [+mon[1], MONTHS.indexOf(mon[2].replace(/0/g, "O").replace(/5/g, "S")) + 1, +mon[3]];
+  else if (iso) [d, m, y] = [+iso[3], +iso[2], +iso[1]];
+  else if (dayFirst) [d, m, y] = [+dayFirst[1], monthOf(dayFirst[2]), +dayFirst[3]];
+  else if (monthFirst) [d, m, y] = [+monthFirst[2], monthOf(monthFirst[1]), +monthFirst[3]];
   else return null;
   if (y < 100) y += 2000;
   const date = new Date(Date.UTC(y, m - 1, d));

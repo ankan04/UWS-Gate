@@ -1,4 +1,5 @@
 import { compact, findGstin, parseDate, parseInvoiceNo, parseQuantity, parseVehicle, similarity } from "./formats";
+import { readLabels } from "./labels";
 import { Company, FIELD_KEYS, FieldKey, Fields, OcrLine, OcrResult, WEIGHT_UNITS } from "./types";
 import { compactNumber, Read, vote } from "./vote";
 
@@ -6,7 +7,7 @@ import { compactNumber, Read, vote } from "./vote";
 const LABELS: Record<string, string[]> = {
   invoiceNo: ["Invoice No", "Invoice Number", "Bill No"],
   invoiceDate: ["Invoice Date"],
-  dated: ["Dated"],
+  dated: ["Dated", "Date"],
   poNo: ["PO Number", "PO No", "Buyers Order No", "Purchase Order No"],
   description: ["Description", "Description of Goods"],
   hsn: ["HSN/SAC", "HSN/SAC Code"],
@@ -45,21 +46,43 @@ function valueFor<T>(label: OcrLine, lines: OcrLine[], parse: (l: OcrLine) => T 
 
 type Reads = Partial<Record<FieldKey, Read>>;
 
+/** An invoice number after its label. Extra words mean nobody can be sure where it ends. */
+function invoiceNoIn(text: string): { value: string; doubt?: string } | null {
+  const words = text.replace(/\s*([\/\-])\s*/g, "$1").split(/\s+/);
+  const whole = /\d/.test(words[0]) ? words[0] : words.join("");
+  const no = /^\d{12,}$/.test(compact(whole)) ? null : parseInvoiceNo(whole);
+  if (!no) return null;
+  const doubt = words.length > 1 || /\d[A-Z]{5,}$/.test(no.value) ? "Check where the number ends" : no.suspicious ? "Financial year looks wrong" : no.repaired ? "Letters were unclear" : undefined;
+  return { value: no.value, doubt };
+}
+
 function readPass(lines: OcrLine[], companies: Company[]): Reads {
   const out: Reads = {};
-  const tagged = lines.map((line) => ({ line, label: labelOf(line) }));
+  const inside = lines.flatMap((line) => readLabels(line.text).map((v) => ({ ...v, line })));
+  // A box that holds its own value is not a heading for the boxes around it
+  const full = new Set(inside.filter((v) => /\d/.test(v.value)).map((v) => v.line));
+  const tagged = lines.map((line) => ({ line, label: full.has(line) ? null : labelOf(line) }));
+  /** Values printed in the same box as their label. */
+  const inBox = (key: string, parse: (text: string) => { value: string; doubt?: string } | null): Read[] =>
+    inside.filter((v) => v.key === key).flatMap((v) => { const p = parse(v.value); return p ? [{ ...p, conf: v.line.conf * (p.doubt ? 0.8 : 1), line: v.line }] : []; });
+  /** The first one, flagged if the bill gives another value for the same thing. */
+  const settle = (reads: Read[]): Read | undefined => {
+    const others = [...new Set(reads.map((r) => r.value))].filter((v) => v !== reads[0].value);
+    return reads[0] && (others.length ? { ...reads[0], others, doubt: "The bill shows more than one" } : reads[0]);
+  };
   const labels = (key: string) => tagged.filter((t) => t.label === key).map((t) => t.line);
 
   // Invoice number, then its date
-  let invoiceLine: OcrLine | undefined;
+  let heading: Read | undefined;
   for (const label of labels("invoiceNo")) {
     const hit = valueFor(label, lines, (l) => (/^\d{12,}$/.test(compact(l.text)) ? null : parseInvoiceNo(l.text)));
     if (!hit) continue;
-    invoiceLine = hit.line;
     const { value, repaired, suspicious } = hit.value;
-    out.invoiceNo = { value, line: hit.line, conf: hit.line.conf * (suspicious ? 0.5 : 1), doubt: suspicious ? "Financial year looks wrong" : repaired ? "Letters were unclear" : undefined };
+    heading = { value, line: hit.line, conf: hit.line.conf * (suspicious ? 0.5 : 1), doubt: suspicious ? "Financial year looks wrong" : repaired ? "Letters were unclear" : undefined };
     break;
   }
+  out.invoiceNo = settle([...inBox("invoiceNo", invoiceNoIn), ...(heading ? [heading] : [])]);
+  let invoiceLine = out.invoiceNo?.line;
   if (!invoiceLine) {
     // Label too blurry: look for a number that contains a financial year, such as ABC/26-27/1136
     for (const l of lines) {
@@ -73,7 +96,11 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   const anchor = invoiceLine ? cy(invoiceLine) : 0;
   const near = (a: OcrLine, b: OcrLine) => Math.abs(cy(a) - anchor) - Math.abs(cy(b) - anchor);
   const dateLabels = labels("invoiceDate").length ? labels("invoiceDate") : labels("dated").sort(near).filter((l) => invoiceLine && Math.abs(cy(l) - anchor) < 40).slice(0, 1);
-  for (const label of dateLabels) {
+  const dateIn = (text: string) => { const value = parseDate(text.replace(/\s+\d{1,2}:\d{2}.*$/, "")); return value ? { value } : null; };
+  out.invoiceDate = settle(inBox("invoiceDate", dateIn));
+  // "Dated" alone can belong to anything, so it must be level with the invoice number
+  if (!out.invoiceDate && !labels("invoiceDate").length) out.invoiceDate = settle(inBox("dated", dateIn).filter((r) => invoiceLine && Math.abs(cy(r.line) - anchor) < 40).sort((a, b) => near(a.line, b.line)).slice(0, 1));
+  if (!out.invoiceDate) for (const label of dateLabels) {
     const hit = valueFor(label, lines, (l) => parseDate(l.text));
     if (hit) { out.invoiceDate = { value: hit.value, conf: hit.line.conf, line: hit.line }; break; }
   }
@@ -83,8 +110,10 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   }
 
   // PO number
-  for (const label of labels("poNo")) {
-    const hit = valueFor(label, lines, (l) => { const t = compact(l.text); return /^\d{6,12}$/.test(t) ? t : null; });
+  const poIn = (text: string) => { const t = compact(text); return /^\d{6,12}$/.test(t) && !parseDate(text) ? t : null; };
+  out.poNo = settle(inBox("poNo", (t) => { const value = poIn(t); return value ? { value } : null; }));
+  if (!out.poNo) for (const label of labels("poNo")) {
+    const hit = valueFor(label, lines, (l) => poIn(l.text));
     if (hit) { out.poNo = { value: hit.value, conf: hit.line.conf, line: hit.line }; break; }
   }
   if (!out.poNo) {
@@ -93,6 +122,8 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   }
 
   // Fields with a format of their own, wherever they are printed
+  out.vehicleNo = settle(inBox("vehicleNo", (t) => { const value = parseVehicle(t); return value ? { value } : null; }));
+  out.ewayBillNo = settle(inBox("ewayBillNo", (t) => (/^\d{12}$/.test(compact(t)) ? { value: compact(t) } : null)));
   const transporterRows = labels("transporterGstin").map(cy);
   for (const l of lines) {
     const vehicle = parseVehicle(l.text);
