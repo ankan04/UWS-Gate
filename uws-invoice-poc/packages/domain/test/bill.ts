@@ -1,7 +1,12 @@
 import type { OcrLine, OcrResult } from "../src/index";
 
-export interface TestItem { material: string | string[]; hsn?: string; quantity?: string; unit?: string; serial?: string; extra?: string }
-export interface TestBill { items: TestItem[]; total?: string | string[]; serials?: boolean; qr?: OcrResult["qr"]; unitColumn?: boolean; quantityHeader?: string; centred?: boolean; tilt?: number }
+export interface TestItem { material: string | string[]; hsn?: string; quantity?: string; unit?: string; serial?: string; extra?: string; amount?: number }
+export interface TestBill { items: TestItem[]; total?: string | string[]; serials?: boolean; qr?: OcrResult["qr"]; unitColumn?: boolean; quantityHeader?: string; centred?: boolean; tilt?: number;
+  /** Printed "Total before tax". Left out: the true sum. Null: not printed. */
+  taxable?: number | null; charge?: string }
+
+export const amountOf = (it: TestItem, i: number) => it.amount ?? 1000 + i * 137.5;
+const rupees = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const GAP = 24;
 /** One read of a made-up bill: the same boxes RapidOCR would give for a printed table. */
@@ -25,9 +30,11 @@ export function readOf(b: TestBill): OcrLine[] {
     if (it.quantity) put(it.quantity, 540, mid);
     if (it.unit) put(it.unit, 650, mid);
     if (it.extra) put(it.extra, 640, mid);
-    put("100.00", 720, mid); put("1,000.00", 850, mid);
+    put("100.00", 720, mid); put(rupees(amountOf(it, i)), 850, mid);
     y += text.length * GAP + 8;
   });
+  if (b.charge) { put(b.charge, 300, y + 10); put("250.00", 850, y + 10); y += 26; }
+  if (b.taxable !== null) { put("Total before tax", 640, y + 10); put(rupees(b.taxable ?? b.items.reduce((s, it, i) => s + amountOf(it, i), 0)), 850, y + 10); y += 26; }
   put("CGST", 300, y + 10); put("90.00", 860, y + 10);
   put("Round Off", 300, y + 36); put("0.38", 870, y + 36);
   [b.total ?? []].flat().forEach((t, i) => { put("Total", 300, y + 70 + i * 26); put(t, 540, y + 70 + i * 26); });

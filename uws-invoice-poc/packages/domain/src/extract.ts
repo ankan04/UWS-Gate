@@ -20,7 +20,7 @@ function labelOf(line: OcrLine): string | null {
   let best = "", score = 0.68;
   for (const [key, names] of Object.entries(LABELS))
     for (const n of names) {
-      const s = similarity(line.text, n);
+      const s = similarity(line.text, n, score);
       if (s > score) { score = s; best = key; }
     }
   return best || null;

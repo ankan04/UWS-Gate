@@ -10,7 +10,8 @@ const HEADERS: Record<string, string[]> = {
   hsn: ["HSN/SAC", "HSN/SAC Code", "HSN", "HSN Code"],
   quantity: ["Quantity", "Qty", "Quantity Kgs", "Qty Kgs", "Quantity MT", "Qty MT", "Net Quantity", "Billed Quantity"],
   unit: ["Unit", "Units", "UOM", "Per"],
-  other: ["Rate", "Price", "Unit Price", "Amount", "Total", "Value", "Taxable Amount", "Taxable Value", "Discount", "Disc %", "GST", "Bags", "No of Bags", "Weight"],
+  amount: ["Amount", "Taxable Amount", "Taxable Value", "Taxable", "Net Amount", "Amount Rs", "Value"],
+  other: ["Rate", "Price", "Unit Price", "Total", "Discount", "Disc %", "GST", "Bags", "No of Bags", "Weight"],
 };
 const TAX = /^(ADD|LESS|OUTPUT|INPUT)?(CGST|SGST|IGST|UTGST|CESS|ROUND(ED)?(OFF|ING))/;
 const CHARGE = /^(ADD|LESS)?(FREIGHT|PACKING|DISCOUNT|INSURANCE|TRANSPORT|LOADING)/;
@@ -19,13 +20,20 @@ const TOTALS = ["Total", "Sub Total", "Grand Total", "Total Quantity", "Total Qt
 const cx = (l: OcrLine) => (l.x0 + l.x1) / 2;
 const cy = (l: OcrLine) => (l.y0 + l.y1) / 2;
 const letters = (s: string) => /[A-Za-z]{3}/.test(s);
-const isTotal = (s: string) => TOTALS.some((t) => similarity(s, t) >= 0.75) || /^(SUB|GRAND)?TOTAL(QUANTITY|QTY|WEIGHT)?\d/.test(compact(s));
+const BEFORE_TAX = ["Total before tax", "Total Amount before tax", "Taxable Amount", "Taxable Value", "Total Taxable Value", "Total Taxable Amount", "Sub Total", "Assessable Value"];
+const isBeforeTax = (s: string) => BEFORE_TAX.some((t) => similarity(s, t, 0.8) >= 0.8);
+const isTotal = (s: string) => TOTALS.some((t) => similarity(s, t, 0.75) >= 0.75) || isBeforeTax(s) || /^(SUB|GRAND)?TOTAL(QUANTITY|QTY|WEIGHT)?\d/.test(compact(s));
 const median = (n: number[]) => [...n].sort((a, b) => a - b)[Math.floor(n.length / 2)] ?? 0;
 const nearest = (n: number[], to: number) => n.reduce((best, v, i) => (Math.abs(v - to) < Math.abs(n[best] - to) ? i : best), 0);
 
+const headerCache = new WeakMap<OcrLine, string | null>();
 function headerOf(l: OcrLine): string | null {
+  if (!headerCache.has(l)) headerCache.set(l, matchHeader(l));
+  return headerCache.get(l)!;
+}
+function matchHeader(l: OcrLine): string | null {
   let best: string | null = null, score = 0.72;
-  for (const [key, names] of Object.entries(HEADERS)) for (const n of names) { const s = similarity(l.text, n); if (s > score) { score = s; best = key; } }
+  for (const [key, names] of Object.entries(HEADERS)) for (const n of names) { const s = similarity(l.text, n, score); if (s > score) { score = s; best = key; } }
   return best;
 }
 
@@ -38,6 +46,14 @@ function quantitiesIn(text: string): Quantity[] | null {
 }
 const bareNumber = (text: string) => { const t = text.replace(/\s/g, ""); const n = Number(t.replace(/,/g, "")); return /^\d[\d,]*(\.\d+)?$/.test(t) && n > 0 ? String(n) : null; };
 
+/** Rupees. The reader often sees the thousands comma as a point: 32.042.50 is 32042.50. */
+export function parseAmount(text: string): number | null {
+  const m = text.replace(/\s/g, "").match(/^(?:₹|RS\.?|INR)?(\d[\d.,]*)$/i);
+  if (!m) return null;
+  const [, whole, paise] = m[1].match(/^(.*?)(?:[.,](\d{2}))?$/)!;
+  return Number(`${whole.replace(/[.,]/g, "")}.${paise ?? "00"}`);
+}
+
 const COUNT = /[\s,(]*\b(\d+)\s*(ROLLS?|ROUL|BAGS?|BOX(?:ES)?|NOS|PCS)\b[\s)]*$/i;
 /** "Film (26 ROLL)" -> the name and the count. */
 export function splitCount(text: string): { name: string; count?: string } {
@@ -45,8 +61,16 @@ export function splitCount(text: string): { name: string; count?: string } {
   return m ? { name: text.slice(0, m.index).trim(), count: `${m[1]} ${parseUnit(m[2].replace(/ROUL/i, "ROLL"))}` } : { name: text };
 }
 
-interface Row { y: number; serial?: number; material?: Read; hsn?: Read; quantity?: Read; unit?: Read; counts: Quantity[] }
-interface Table { rows: Row[]; totals: { quantity: string; unit: string | null }[] }
+interface Row { y: number; serial?: number; material?: Read; hsn?: Read; quantity?: Read; unit?: Read; amount?: number; counts: Quantity[] }
+interface Table {
+  rows: Row[]; totals: { quantity: string; unit: string | null }[];
+  /** Total before tax, only when the bill clearly says so. */
+  beforeTax?: number;
+  /** Freight, discount and the like: they may or may not be inside the total. */
+  charges: boolean;
+  /** Text between the header and the totals that is part of no row. */
+  stray: boolean;
+}
 
 function readTable(lines: OcrLine[]): Table | null {
   const tagged = lines.map((line) => ({ line, key: headerOf(line) }));
@@ -56,7 +80,10 @@ function readTable(lines: OcrLine[]): Table | null {
     const known = tagged.filter((t) => t.key && Math.abs(cy(t.line) - cy(q)) < 1.6 * h);
     const pick = (key: string) => known.filter((t) => t.key === key).sort((a, b) => Math.abs(cy(a.line) - cy(q)) - Math.abs(cy(b.line) - cy(q)))[0]?.line;
     const cols = (["serial", "material", "hsn", "unit"] as const).flatMap((key) => { const line = pick(key); return line ? [{ key: key as string, line }] : []; });
-    cols.push({ key: "quantity", line: q }, ...known.filter((t) => t.key === "other").map((t) => ({ key: "other", line: t.line })));
+    // With several amount columns only one marked taxable can be trusted
+    const money = known.filter((t) => t.key === "amount"), taxable = money.filter((t) => similarity(t.line.text, "Taxable") >= 0.72 || isBeforeTax(t.line.text));
+    const amount = taxable.length === 1 ? taxable[0] : money.length === 1 ? money[0] : undefined;
+    cols.push({ key: "quantity", line: q }, ...known.filter((t) => t.key === "other" || t.key === "amount").map((t) => ({ key: t === amount ? "amount" : "other", line: t.line })));
     return { q, cols: cols.sort((a, b) => cx(a.line) - cx(b.line)) };
   }).filter((t) => t.cols.some((c) => c.key === "material" || c.key === "hsn")).sort((a, b) => b.cols.length - a.cols.length || cy(a.q) - cy(b.q));
   if (!headers.length) return null;
@@ -70,7 +97,7 @@ function readTable(lines: OcrLine[]): Table | null {
   const inDescription = (l: OcrLine) => cx(l) > before && cx(l) < after;
 
   // A bent or tilted page: follow the header's own line, but only if the rows below agree with it
-  const curve = cols.filter((c) => c.key !== "other").map((c) => ({ x: cx(c.line), dy: cy(c.line) - cy(q) }));
+  const curve = cols.filter((c) => c.key !== "other" && c.key !== "amount").map((c) => ({ x: cx(c.line), dy: cy(c.line) - cy(q) }));
   const bend = (x: number) => {
     if (curve.length < 2) return 0;
     let i = curve.findIndex((p) => p.x >= x);
@@ -106,14 +133,15 @@ function readTable(lines: OcrLine[]): Table | null {
   const hsns = body.filter((l) => columnOf(l) === "hsn" && /^\d{4,8}$/.test(compact(l.text)));
   const serials = body.filter((l) => /^\d{1,3}\s*[.)]?$/.test(l.text.trim()) && (columnOf(l) === "serial" || (inDescription(l) && at >= 0 && l.x1 <= cols[at].line.x0)));
   add(cells.filter((l) => y(l) < end), near); add(hsns, near); add(serials.filter((l) => level(l, text)), near);
-  add(text.filter((l) => body.filter((o) => columnOf(o) === "other" && !inDescription(o) && /\d/.test(o.text) && Math.abs(y(o) - y(l)) < near).length > 1), 1.2 * h);
+  add(text.filter((l) => body.filter((o) => ["other", "amount"].includes(columnOf(o)) && !inDescription(o) && /\d/.test(o.text) && Math.abs(y(o) - y(l)) < near).length > 1), 1.2 * h);
   anchors.sort((a, b) => a - b);
   const rows: Row[] = anchors.map((v) => ({ y: v, counts: [] }));
   const rowAt = (l: OcrLine) => { const i = nearest(anchors, y(l)); return Math.abs(anchors[i] - y(l)) < near ? rows[i] : undefined; };
-  if (!rows.length) return { rows, totals: [] };
+  if (!rows.length) return { rows, totals: [], charges: false, stray: false };
 
   for (const l of hsns) { const r = rowAt(l); if (r) r.hsn ??= { value: compact(l.text), conf: l.conf, line: l }; }
   for (const l of serials) { const r = rowAt(l); if (r) r.serial ??= parseInt(l.text); }
+  for (const l of body) if (columnOf(l) === "amount" && !inDescription(l)) { const r = rowAt(l), v = parseAmount(l.text); if (r && v !== null) r.amount ??= v; }
   const headUnit = parseUnit(compact(q.text).replace(/^.*(QUANTITY|QTY)(IN)?/, ""));
   for (const row of rows) {
     const here = cells.filter((l) => rowAt(l) === row && y(l) < end);
@@ -169,7 +197,26 @@ function readTable(lines: OcrLine[]): Table | null {
   // A total without a unit counts only when none has one: tax tables lower down have totals too
   const units = found.flatMap((f) => f.units), bare = found.find((f) => f.bare.length)?.bare ?? [];
   const totals: Table["totals"] = units.length ? units : bare.map((quantity) => ({ quantity, unit: null }));
-  return { rows, totals };
+
+  const below = low.filter((l) => y(l) >= end);
+  const money = below.flatMap((line) => { const v = parseAmount(line.text); return v === null ? [] : [{ line, v }]; });
+  const beside = (l: OcrLine) => money.filter((m) => Math.abs(y(m.line) - y(l)) < near && m.line.x0 > l.x1 - 5).sort((a, b) => a.line.x0 - b.line.x0);
+  const labelled = below.filter((l) => isBeforeTax(l.text)).flatMap((l) => { const m = beside(l); return m.length === 1 ? [m[0].v] : []; });
+  // Many bills repeat the taxable value in a tax summary. Its total row must equal the rows above it
+  for (const l of below.filter((x) => similarity(x.text, "Taxable") >= 0.85 || isBeforeTax(x.text))) {
+    const column = money.filter((m) => y(m.line) > y(l) + 0.5 * h && gap(m.line, l) === 0).sort((a, b) => y(a.line) - y(b.line));
+    const at = column.findIndex((m) => below.some((t) => similarity(t.text, "Total") >= 0.8 && Math.abs(y(t) - y(m.line)) < near && t.x1 < m.line.x0));
+    if (at > 0 && Math.abs(column.slice(0, at).reduce((sum, m) => sum + m.v, 0) - column[at].v) < 0.02) labelled.push(column[at].v);
+  }
+  const beforeTax = new Set(labelled).size === 1 ? labelled[0] : undefined;
+  const charges = low.some((l) => y(l) > anchors[anchors.length - 1] + near && CHARGE.test(compact(l.text)));
+
+  const last = anchors[anchors.length - 1];
+  const stray = body.some((l) => l.conf >= 0.5 && /[A-Za-z0-9]/.test(l.text) && !text.includes(l) && !rowAt(l)
+    // A second line of the header, or a bare subtotal that agrees with the total before tax
+    && !(!/\d/.test(l.text) && cy(l) - cy(q) < 1.6 * (q.y1 - q.y0))
+    && !(y(l) > last && beforeTax !== undefined && parseAmount(l.text) === beforeTax));
+  return { rows, totals, beforeTax, charges, stray };
 }
 
 /** The same row in each read sits at the same height on the page. */
@@ -183,10 +230,21 @@ function matchRows(passes: Row[][]): Row[][] {
   return groups.sort((a, b) => a.y - b.y).map((g) => g.rows.filter((r) => !!r));
 }
 
+/** The most frequent value, or nothing on a tie or below `least`. */
+function commonest(values: number[], least = 1): number | undefined {
+  const times = new Map<number, number>();
+  for (const v of values) times.set(v, (times.get(v) ?? 0) + 1);
+  const [a, b] = [...times].sort((x, y) => y[1] - x[1]);
+  return a && a[1] >= least && a[1] !== b?.[1] ? a[0] : undefined;
+}
 const plural = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
 
-/** What the bill itself says about the list. Serial numbers can only disprove it: a missed last row leaves no gap. */
-function judge(rows: Item[], serials: (number | undefined)[], tables: Table[], counted: Set<string>, ocr: OcrResult, pages: number): Pick<ItemList, "status" | "note"> {
+/**
+ * What the bill itself says about the list. Only two things prove it: the QR item count, or the item amounts adding up to
+ * the total before tax. Serial numbers and weights can only disprove it: a missed last row leaves no gap, and a missed
+ * item that is counted in pieces leaves the kg total right.
+ */
+function judge(rows: Item[], amounts: (number | undefined)[], serials: (number | undefined)[], tables: Table[], counted: Set<string>, ocr: OcrResult, pages: number): Pick<ItemList, "status" | "note"> {
   const problems: string[] = [];
   let proven = false;
   if (pages > 1) problems.push(`Only page 1 of ${pages} was read. Add the other items by hand.`);
@@ -210,11 +268,19 @@ function judge(rows: Item[], serials: (number | undefined)[], tables: Table[], c
     else if (!sums.has(unit)) { if (!counted.has(unit)) problems.push(`The bill has a total in ${unit} but no item in ${unit} was found.`); }
     else if (Math.abs([...values][0] - sums.get(unit)!) > 0.0005) problems.push(`Found ${plural(rows.length)} but the total does not match.`);
   }
-  const complete = rows.every((r) => r.quantity.value && r.unit.value);
-  if (complete && [...sums.keys()].every((u) => printed.has(u))) proven = true;
+  if (tables.some((t) => t.stray)) problems.push("Some text in the item table is not part of any item.");
+
+  // A total seen in one read only is too weak to prove anything
+  const beforeTax = commonest(tables.flatMap((t) => t.beforeTax ?? []), 2);
+  let money = "The amounts could not be checked against the total before tax.";
+  if (tables.some((t) => t.charges)) money = "Freight, discount or similar lines make the total unclear.";
+  else if (beforeTax !== undefined && amounts.every((a) => a !== undefined)) {
+    if (Math.abs(amounts.reduce((a, b) => a + b!, 0) - beforeTax) <= 1.001) proven = true;
+    else problems.push(`Found ${plural(rows.length)} but their amounts do not add up to the total before tax.`);
+  }
 
   if (problems.length) return { status: "check", note: [...new Set(problems)].join(" ") };
-  return proven ? { status: "ok" } : { status: "check", note: `Found ${plural(rows.length)}. Nothing on the bill confirms that this is all of them.` };
+  return proven ? { status: "ok" } : { status: "check", note: `Found ${plural(rows.length)}. ${money}` };
 }
 
 /** Every item on the bill. `fields` is the single-value read, used only when no table can be found. */
@@ -235,5 +301,5 @@ export function extractItems(ocr: OcrResult, fields: Fields, pages = 1): ItemLis
   const serials = groups.map((g) => { const s = g.flatMap((r) => r.serial ?? []); return s.sort((a, b) => s.filter((x) => x === b).length - s.filter((x) => x === a).length)[0]; });
   const counted = new Set(groups.flat().flatMap((r) => r.counts.map((c) => c.unit)));
   for (const r of rows) { const c = splitCount(r.material.value).count; if (c) counted.add(c.split(" ")[1]); }
-  return { rows, ...judge(rows, serials, tables, counted, ocr, pages) };
+  return { rows, ...judge(rows, groups.map((g) => commonest(g.flatMap((r) => r.amount ?? []))), serials, tables, counted, ocr, pages) };
 }

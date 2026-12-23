@@ -115,10 +115,10 @@ export function parseInvoiceNo(line: string): { value: string; repaired: boolean
   return { value, repaired: value !== t, suspicious };
 }
 
-/** 0..1, where 1 is identical (ignores case, spaces and punctuation). */
-export function similarity(a: string, b: string): number {
+/** 0..1, where 1 is identical (ignores case, spaces and punctuation). Gives 0 early when it cannot reach `atLeast`. */
+export function similarity(a: string, b: string, atLeast = 0): number {
   const s = compact(a), t = compact(b);
-  if (!s || !t) return 0;
+  if (!s || !t || Math.min(s.length, t.length) / Math.max(s.length, t.length) < atLeast) return 0;
   let row = Array.from({ length: t.length + 1 }, (_, i) => i);
   for (let i = 1; i <= s.length; i++) {
     const next = [i];

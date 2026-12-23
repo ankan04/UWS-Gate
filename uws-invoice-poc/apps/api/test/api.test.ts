@@ -93,7 +93,7 @@ test("a database failure on one item rolls the whole bill back", async () => {
 });
 
 test("an uncertain list needs the right count confirmed", async () => {
-  const s = await scan({ ...FIVE, total: undefined });
+  const s = await scan({ ...FIVE, total: undefined, taxable: null });
   assert.equal(s.items.status, "check");
   for (const n of [null, 4]) { const r = await post(body(s, undefined, n)); assert.equal(r.status, 422); assert.equal(r.body.code, "count_not_confirmed"); }
   const r = await post(body(s, undefined, 5));
