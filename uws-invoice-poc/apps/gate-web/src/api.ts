@@ -21,11 +21,11 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export const scan = (photo: File, qr: File | null) => {
+export const scan = (photo: File, qr: File | null, signal?: AbortSignal) => {
   const form = new FormData();
   form.append("photo", photo);
   if (qr) form.append("qrPhoto", qr);
-  return call<ScanResponse>("/invoices/scan", { method: "POST", body: form });
+  return call<ScanResponse>("/invoices/scan", { method: "POST", body: form, signal });
 };
 export const save = (body: object) =>
   call<Invoice>("/invoices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

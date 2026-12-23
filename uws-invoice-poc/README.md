@@ -26,7 +26,7 @@ Settings (environment variables): `DATABASE_URL`, `OCR_URL`, `PHOTO_DIR`, `PORT`
 ## Where things are
 | Folder | What |
 |---|---|
-| `apps/gate-web` | Guard's screen (React + Vite) |
+| `apps/gate-web` | Guard's screen (React + Vite). `src/pages` one file per screen, `src/components` shared parts, `src/styles/tokens.css` colours, type and sizes |
 | `apps/api` | Express: routes -> services -> repositories |
 | `apps/ocr` | Python: rotate, read text three times, read QR. Knows nothing about invoices |
 | `packages/domain` | Field picking, format checks, voting, PO matching. Plain TypeScript with tests (`npm test`) |
