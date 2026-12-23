@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: uws, POSTGRES_PASSWORD: uws, POSTGRES_DB: uws }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U uws"], interval: 3s, retries: 20 }
+  ocr:
+    build: apps/ocr
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    environment: { DATABASE_URL: "postgres://uws:uws@db:5432/uws", OCR_URL: "http://ocr:8000", PHOTO_DIR: /photos }
+    volumes: [photos:/photos]
+    depends_on: { db: { condition: service_healthy }, ocr: { condition: service_started } }
+  web:
+    build: { context: ., dockerfile: apps/gate-web/Dockerfile }
+    ports: ["8080:80"]
+    depends_on: [api]
+volumes: { db: {}, photos: {} }
