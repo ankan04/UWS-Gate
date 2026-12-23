@@ -42,7 +42,7 @@ test("formats", () => {
 });
 test("a misread PO is matched by its alternative, an unknown PO is flagged", () => {
   const f = extractFields(load("elma"), companies);
-  const po = { poNo: "4500127189", companyGstin: "32AADCS5616E1ZQ", supplier: "Elma Biofuels", material: "Wood Chips" };
+  const po = { poNo: "4500127189", companyGstin: "32AADCS5616E1ZQ", supplier: "Elma Biofuels", materials: ["Wood Chips"] };
   const misread = { ...f, poNo: { ...f.poNo, value: "4503127189", alternatives: ["4500127189"] } };
   assert.equal(applyPurchaseOrder(misread, [po]).poNo.value, "4500127189");
   assert.equal(applyPurchaseOrder(f, []).poNo.status, "check");

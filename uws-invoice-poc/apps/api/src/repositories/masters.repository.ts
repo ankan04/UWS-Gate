@@ -7,6 +7,8 @@ export async function listCompanies(): Promise<Company[]> {
 
 export async function findPurchaseOrders(poNos: string[]): Promise<PurchaseOrder[]> {
   const { rows } = await pool.query(
-    `SELECT po_no AS "poNo", company_gstin AS "companyGstin", supplier, material FROM purchase_orders WHERE po_no = ANY($1)`, [poNos]);
+    `SELECT p.po_no AS "poNo", p.company_gstin AS "companyGstin", p.supplier,
+       ARRAY(SELECT i.material FROM purchase_order_items i WHERE i.po_no = p.po_no ORDER BY i.line_no) AS "materials"
+     FROM purchase_orders p WHERE p.po_no = ANY($1)`, [poNos]);
   return rows;
 }

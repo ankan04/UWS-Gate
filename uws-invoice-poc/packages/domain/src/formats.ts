@@ -71,10 +71,12 @@ export function parseDate(line: string): string | null {
   return date.toISOString().slice(0, 10);
 }
 
-const UNITS: [RegExp, string, number][] = [
-  [/^KGS?$/, "KG", 1], [/^(MT|MTS|TON|TONS|TONNES?)$/, "MT", 1000], [/^(QTL|QUINTALS?)$/, "QTL", 100],
+const UNITS: [RegExp, string, number | null][] = [
+  [/^KGS?$/, "KG", 1], [/^(MT|MTS|TON|TONS|TONNES?)$/, "MT", 1000], [/^(QTLS?|QUINTALS?)$/, "QTL", 100],
+  // Counted, not weighed: no kg
+  [/^(NOS?|NUMBERS?)$/, "NOS", null], [/^(PCS?|PIECES?)$/, "PCS", null], [/^ROLLS?$/, "ROLL", null], [/^BAGS?$/, "BAG", null], [/^BOX(ES)?$/, "BOX", null],
 ];
-export const UNIT_CODES = ["KG", "MT", "QTL"] as const;
+export const parseUnit = (text: string): string | null => UNITS.find(([re]) => re.test(compact(text)))?.[1] ?? null;
 
 export function parseQuantity(line: string): { quantity: string; unit: string } | null {
   const m = line.toUpperCase().replace(/\s/g, "").match(/^(\d[\d,]*(?:\.\d+)?)([A-Z]+)\.?$/);
@@ -84,10 +86,16 @@ export function parseQuantity(line: string): { quantity: string; unit: string } 
   return n > 0 ? { quantity: String(n), unit: unit[1] } : null;
 }
 
-export function toKg(quantity: number, unit: string): number {
+/** Null for units that are counted: a guess would be worse than a blank. */
+export function toKg(quantity: number, unit: string): number | null {
   const u = UNITS.find(([, code]) => code === unit);
   if (!u) throw new Error(`Unknown unit ${unit}`);
-  return Math.round(quantity * u[2] * 1000) / 1000;
+  return u[2] === null ? null : Math.round(quantity * u[2] * 1000) / 1000;
+}
+/** `partial` means some items have no weight, so `kg` is not the whole load. */
+export function totalWeight(items: { quantityKg: number | null }[]): { kg: number | null; partial: boolean } {
+  const known = items.flatMap((i) => (i.quantityKg === null ? [] : [i.quantityKg]));
+  return { kg: known.length ? Math.round(known.reduce((a, b) => a + b, 0) * 1000) / 1000 : null, partial: known.length < items.length };
 }
 
 /** Invoice numbers have no fixed format, so any repair here must be shown to the guard. */

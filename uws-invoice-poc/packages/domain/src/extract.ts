@@ -1,5 +1,6 @@
 import { compact, findGstin, parseDate, parseInvoiceNo, parseQuantity, parseVehicle, similarity } from "./formats";
-import { Company, Field, FIELD_KEYS, FieldKey, Fields, OcrLine, OcrResult } from "./types";
+import { Company, FIELD_KEYS, FieldKey, Fields, OcrLine, OcrResult, WEIGHT_UNITS } from "./types";
+import { compactNumber, Read, vote } from "./vote";
 
 /** Printed labels. Listing the ones we don't need stops "OC Number" being taken for "PO Number". */
 const LABELS: Record<string, string[]> = {
@@ -42,7 +43,6 @@ function valueFor<T>(label: OcrLine, lines: OcrLine[], parse: (l: OcrLine) => T 
   return null;
 }
 
-interface Read { value: string; conf: number; line: OcrLine; doubt?: string }
 type Reads = Partial<Record<FieldKey, Read>>;
 
 function readPass(lines: OcrLine[], companies: Company[]): Reads {
@@ -105,7 +105,7 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   }
 
   // Quantity: the one printed most often (item row and total row agree), else the largest
-  const quantities = lines.flatMap((l) => { const q = parseQuantity(l.text); return q ? [{ ...q, conf: l.conf, line: l }] : []; });
+  const quantities = lines.flatMap((l) => { const q = parseQuantity(l.text); return q && WEIGHT_UNITS.includes(q.unit) ? [{ ...q, conf: l.conf, line: l }] : []; });
   const count = (q: { quantity: string }) => quantities.filter((x) => x.quantity === q.quantity).length;
   const q = [...quantities].sort((a, b) => count(b) - count(a) || +b.quantity - +a.quantity)[0];
   if (q) {
@@ -129,27 +129,9 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   return out;
 }
 
-const empty = (): Field => ({ value: "", status: "missing", source: "none", alternatives: [] });
-
-/** Combine the reads from each pass. A field is "ok" only when every read agrees. */
-function vote(reads: Read[], ocr: OcrResult): Field {
-  if (!reads.length) return empty();
-  const groups = new Map<string, Read[]>();
-  for (const r of reads) groups.set(compact(r.value), [...(groups.get(compact(r.value)) ?? []), r]);
-  const weight = (g: Read[]) => g.reduce((s, r) => s + r.conf, 0);
-  const ranked = [...groups.values()].sort((a, b) => weight(b) - weight(a));
-  // Same characters, but one read kept the spaces between words
-  const show = (g: Read[]) => g.map((r) => r.value).sort((a, b) => b.length - a.length)[0];
-  const doubt = ranked[0].every((r) => r.doubt) ? ranked[0][0].doubt : undefined;
-  const note = doubt ?? (ranked.length > 1 ? "Read differently each time" : reads.length < 2 ? "Read only once" : undefined);
-  const { x0, y0, x1, y1 } = ranked[0][0].line;
-  const box = { x: x0 / ocr.width, y: y0 / ocr.height, w: (x1 - x0) / ocr.width, h: (y1 - y0) / ocr.height };
-  return { box, value: show(ranked[0]), status: note ? "check" : "ok", source: "ocr", note, alternatives: ranked.slice(1).map(show) };
-}
-
 export function extractFields(ocr: OcrResult, companies: Company[]): Fields {
   const passes = ocr.passes.map((p) => readPass(p, companies));
-  const fields = Object.fromEntries(FIELD_KEYS.map((k) => [k, vote(passes.flatMap((p) => (p[k] ? [p[k]] : [])), ocr)])) as Fields;
+  const fields = Object.fromEntries(FIELD_KEYS.map((k) => [k, vote(passes.flatMap((p) => (p[k] ? [p[k]] : [])), ocr, k === "quantity" ? compactNumber : undefined)])) as Fields;
 
   const qr = ocr.qr;
   if (qr) {

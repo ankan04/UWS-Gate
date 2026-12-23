@@ -1,16 +1,19 @@
-import type { Company, FieldKey, Fields } from "@uws/domain";
+import type { Company, Fields, ItemList } from "@uws/domain";
 
 export interface ScanResponse {
   scanId: string; photoUrl: string; photoSize: { width: number; height: number };
-  fields: Fields; companies: Company[]; pages: number; retake: string | null;
+  fields: Fields; items: ItemList; companies: Company[]; pages: number; retake: string | null;
 }
+export interface InvoiceItem { line: number; material: string; hsn: string | null; quantity: number; unit: string; quantityKg: number | null }
 export interface Invoice {
   id: string; supplier: string; supplierGstin: string | null; company: string; invoiceNo: string; invoiceDate: string; poNo: string | null;
-  poMatched: boolean; vehicleNo: string; ewayBillNo: string | null; material: string; quantity: number; unit: string; quantityKg: number;
-  edits: { field: FieldKey; read: string; saved: string }[]; createdAt: string; photoUrl?: string;
+  poMatched: boolean; vehicleNo: string; ewayBillNo: string | null; items: InvoiceItem[];
+  /** The known weight. weightPartial: some items are counted, not weighed. */
+  totalKg: number | null; weightPartial: boolean;
+  edits: { field: string; item?: number; read: string; saved: string }[]; createdAt: string; photoUrl?: string;
 }
 export class ApiError extends Error {
-  constructor(message: string, public fields: Partial<Record<FieldKey, string>> = {}) { super(message); }
+  constructor(message: string, public fields: Record<string, string> = {}) { super(message); }
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {

@@ -29,7 +29,7 @@ Settings (environment variables): `DATABASE_URL`, `OCR_URL`, `PHOTO_DIR`, `PORT`
 | `apps/gate-web` | Guard's screen (React + Vite). `src/pages` one file per screen, `src/components` shared parts, `src/styles/tokens.css` colours, type and sizes |
 | `apps/api` | Express: routes -> services -> repositories |
 | `apps/ocr` | Python: rotate, read text three times, read QR. Knows nothing about invoices |
-| `packages/domain` | Field picking, format checks, voting, PO matching. Plain TypeScript with tests (`npm test`) |
+| `packages/domain` | Field picking, format checks, voting, PO matching. Plain TypeScript with tests (`npm test`). `items.ts` finds every item row |
 
 Demo companies and POs are at the bottom of `apps/api/sql/001_init.sql`.
 
@@ -39,8 +39,22 @@ Demo companies and POs are at the bottom of `apps/api/sql/001_init.sql`.
 - **missing**: not found; the guard types it
 
 ## PDFs
-Only page 1 is read; the guard is told when there are more pages. PDFs with a password and Word/Excel files are refused with a message.
+Only page 1 is read; the guard is told when there are more pages and must add the other items by hand. PDFs with a password and Word/Excel files are refused with a message.
 OCR service tests: `pip install -r requirements-dev.txt`, then `python -m pytest` in `apps/ocr`.
+
+## How the item list gets its status
+- **ok**: a printed total for every unit, or the item count in the QR, matches the items found, and nothing disagrees
+- **check**: anything else. The guard must count the items and confirm. Changing a row afterwards asks again
+- Serial numbers can only show that something is missing. They never prove the list is complete
+
+Items counted in NOS, PCS, ROLL, BAG or BOX have no weight, so a bill with any of them shows its total as "partly known".
+
+## Database changes
+Files in `apps/api/sql` run once each, in order, when the API starts. Items live in `invoice_items` and `purchase_order_items`.
+The old single-item columns on `invoices` and `purchase_orders` are a safety copy and are no longer read or written.
+
+API tests need a throwaway database with "test" in its name, which they wipe:
+`TEST_DATABASE_URL=postgres://user:pass@localhost:5432/uws_test npm run test:api`
 
 ## Not in this POC
 Login, offline use, QR signature check, SAP, several bills per visit, handwritten bills.

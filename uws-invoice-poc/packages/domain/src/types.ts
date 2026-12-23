@@ -3,7 +3,7 @@ export interface OcrLine { text: string; conf: number; x0: number; y0: number; x
 /** Contents of a GST e-invoice QR. */
 export interface EInvoiceQr {
   SellerGstin?: string; BuyerGstin?: string; DocNo?: string; DocDt?: string;
-  TotInvVal?: number; MainHsnCode?: string; Irn?: string;
+  TotInvVal?: number; MainHsnCode?: string; Irn?: string; ItemCnt?: number | string;
 }
 
 export interface OcrResult {
@@ -33,4 +33,15 @@ export interface Field {
 export type Fields = Record<FieldKey, Field>;
 
 export interface Company { gstin: string; name: string }
-export interface PurchaseOrder { poNo: string; companyGstin: string; supplier: string; material: string }
+export interface PurchaseOrder { poNo: string; companyGstin: string; supplier: string; materials: string[] }
+
+/** Units with a weight, then units that only count things. */
+export const WEIGHT_UNITS: readonly string[] = ["KG", "MT", "QTL"];
+export const UNIT_CODES = ["KG", "MT", "QTL", "NOS", "PCS", "ROLL", "BAG", "BOX"] as const;
+
+export const ITEM_KEYS = ["material", "hsn", "quantity", "unit"] as const;
+export type ItemKey = (typeof ITEM_KEYS)[number];
+/** `line` is the row's place on the bill, from 1. */
+export type Item = { line: number } & Record<ItemKey, Field>;
+/** status is about the list being complete. Each cell has a status of its own. */
+export interface ItemList { rows: Item[]; status: "ok" | "check"; note?: string }

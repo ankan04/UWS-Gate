@@ -5,21 +5,22 @@ import * as api from "../api";
 import { Alert } from "../components/Alert";
 import { BillViewer } from "../components/BillViewer";
 import { Icon } from "../components/Icon";
+import { Strip } from "../components/Strip";
 import { LABELS } from "../labels";
+import { cellId, countId, DraftItem, itemsDraft, ItemsDraft, ItemsEditor, itemsWaiting, mustConfirm, rowId } from "./ItemsEditor";
 
 const GROUPS: { title: string; keys: FieldKey[] }[] = [
   { title: "Who it is from and for", keys: ["supplier", "supplierGstin", "buyerGstin"] },
   { title: "Invoice", keys: ["invoiceNo", "invoiceDate", "poNo"] },
   { title: "Vehicle", keys: ["vehicleNo", "ewayBillNo"] },
-  { title: "Goods", keys: ["material", "quantity", "unit"] },
 ];
 const ORDER = GROUPS.flatMap((g) => g.keys);
 const OPTIONAL = new Set<FieldKey>(["poNo", "ewayBillNo", "supplierGstin"]);
 const NUMERIC = new Set<FieldKey>(["poNo", "ewayBillNo"]);
 
 type Values = Record<FieldKey, string>;
-interface Draft { scanId: string; values: Values; checked: FieldKey[] }
-const DRAFT = "uws-draft";
+interface Draft { scanId: string; values: Values; checked: FieldKey[]; items: ItemsDraft }
+const DRAFT = "uws-draft-items";
 
 /** Work in progress survives a refresh or a look at another screen. Only the latest scan is kept. */
 function loadDraft(scan: api.ScanResponse): Draft {
@@ -27,7 +28,7 @@ function loadDraft(scan: api.ScanResponse): Draft {
     const d = JSON.parse(sessionStorage.getItem(DRAFT) ?? "null") as Draft | null;
     if (d?.scanId === scan.scanId) return d;
   } catch { /* storage blocked or unreadable: start fresh */ }
-  return { scanId: scan.scanId, values: Object.fromEntries(ORDER.map((k) => [k, scan.fields[k].value])) as Values, checked: [] };
+  return { scanId: scan.scanId, values: Object.fromEntries(ORDER.map((k) => [k, scan.fields[k].value])) as Values, checked: [], items: itemsDraft(scan.items) };
 }
 function storeDraft(d: Draft | null) {
   try { d ? sessionStorage.setItem(DRAFT, JSON.stringify(d)) : sessionStorage.removeItem(DRAFT); } catch { /* storage blocked */ }
@@ -35,13 +36,13 @@ function storeDraft(d: Draft | null) {
 
 export function ReviewPage() {
   const scan = useLocation().state as api.ScanResponse | null;
-  return scan?.scanId ? <Review key={scan.scanId} scan={scan} /> : <Navigate to="/" replace />;
+  return scan?.scanId && scan.items ? <Review key={scan.scanId} scan={scan} /> : <Navigate to="/" replace />;
 }
 
 function Review({ scan }: { scan: api.ScanResponse }) {
   const navigate = useNavigate();
   const [draft, setDraft] = useState(() => loadDraft(scan));
-  const [errors, setErrors] = useState<Partial<Values>>({});
+  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const { values, checked } = draft;
@@ -51,36 +52,47 @@ function Review({ scan }: { scan: api.ScanResponse }) {
     const s = scan.fields[k].status;
     return s === "check" ? !checked.includes(k) : s === "missing" && !OPTIONAL.has(k) && !values[k].trim();
   };
-  const left = ORDER.filter(waiting);
-  const [active, setActive] = useState<FieldKey | undefined>(left[0]);
+  /** Element ids of everything still to check, in screen order. */
+  const left: string[] = [...ORDER.filter(waiting), ...itemsWaiting(draft.items, scan.items)];
+  const spots = spotsOf(scan, draft.items);
+  const [active, setActive] = useState<string | undefined>(left[0]);
   const accept = (k: FieldKey, v?: string) => {
     setDraft((d) => ({ ...d, values: v === undefined ? d.values : { ...d.values, [k]: v }, checked: d.checked.includes(k) ? d.checked : [...d.checked, k] }));
     if (v !== undefined) setErrors((x) => ({ ...x, [k]: undefined }));
   };
   /** "Looks right" or "Use …": the buttons vanish, so take the guard to the next check without opening the keyboard. */
-  const settle = (k: FieldKey, v?: string) => {
-    accept(k, v);
-    const next = left.find((x) => x !== k);
+  const settle = (k: FieldKey, v?: string) => { accept(k, v); goOn(k); };
+  const goOn = (done: string) => {
+    const next = left.find((x) => x !== done);
     if (next) setActive(next);
-    const target = document.getElementById(next ? `${next}-row` : "save");
+    const target = document.getElementById(next ? `${next}-row` : "save") ?? document.getElementById(next ?? "");
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
+  };
+  const setItems = (items: ItemsDraft) => {
+    setDraft((d) => ({ ...d, items }));
+    setErrors((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith("items"))));
   };
   const retake = () => { storeDraft(null); navigate("/"); };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (left.length) return document.getElementById(left[0])?.focus();
+    if (left.length) { const el = document.getElementById(left[0]); setActive(left[0]); el?.focus(); return el?.scrollIntoView({ block: "center" }); }
     setBusy(true); setMessage("");
     try {
-      const saved = await api.save({ scanId: scan.scanId, ...values });
+      const saved = await api.save({
+        scanId: scan.scanId, ...Object.fromEntries(ORDER.map((k) => [k, values[k]])),
+        items: draft.items.rows.map(({ line, material, hsn, quantity, unit }) => ({ line, material, hsn, quantity, unit })),
+        confirmedCount: mustConfirm(draft.items, scan.items) ? draft.items.confirmed : null,
+      });
       storeDraft(null);
       navigate("/bills", { replace: true, state: { saved: { id: saved.id, invoiceNo: saved.invoiceNo } } });
     } catch (err) {
       const x = err as api.ApiError;
       setErrors(x.fields ?? {}); setMessage(x.message); setBusy(false);
-      const first = ORDER.find((k) => x.fields?.[k]);
-      if (first) document.getElementById(first)?.focus();
+      const first = Object.keys(x.fields ?? {})[0], [, row, cell] = (first ?? "").match(/^items\.(\d+)\.(\w+)$/) ?? [];
+      const id = row ? cellId(draft.items.rows[+row], cell as keyof DraftItem) : first;
+      if (id) document.getElementById(id)?.focus();
     }
   };
 
@@ -93,14 +105,9 @@ function Review({ scan }: { scan: api.ScanResponse }) {
         {scan.companies.map((c) => <option key={c.gstin} value={c.gstin}>{c.name}</option>)}
       </select>
     );
-    if (k === "unit") return (
-      <select {...common} onChange={onChange}>
-        <option value="">Choose unit</option><option value="KG">Kilograms</option><option value="MT">Tonnes (MT)</option><option value="QTL">Quintals</option>
-      </select>
-    );
     return <input {...common} onChange={onChange} type={k === "invoiceDate" ? "date" : "text"} autoComplete="off" spellCheck={false}
-      inputMode={k === "quantity" ? "decimal" : NUMERIC.has(k) ? "numeric" : undefined}
-      autoCapitalize={k === "supplier" || k === "material" ? "words" : "characters"} />;
+      inputMode={NUMERIC.has(k) ? "numeric" : undefined}
+      autoCapitalize={k === "supplier" ? "words" : "characters"} />;
   };
 
   const row = (k: FieldKey) => {
@@ -128,13 +135,14 @@ function Review({ scan }: { scan: api.ScanResponse }) {
     <form className="page review" onSubmit={submit} noValidate>
       <div className="review-head">
         <h1>Check the bill</h1>
-        <p className="lead" role="status">{left.length ? `${left.length} ${left.length === 1 ? "detail needs" : "details need"} your check. Compare with the bill.` : "All details checked. Save when you are ready."}</p>
+        <p className="lead" role="status">{left.length ? `${left.length} ${left.length === 1 ? "thing needs" : "things need"} your check. Compare with the bill.` : "All details checked. Save when you are ready."}</p>
         {scan.retake && <Alert>{scan.retake} <button type="button" onClick={retake}>Scan again</button></Alert>}
-        {scan.pages > 1 && <Alert tone="notice">This PDF has {scan.pages} pages. Only page 1 was read.</Alert>}
+        {scan.pages > 1 && <Alert tone="notice">Only page 1 of {scan.pages} was read. Add the other items by hand.</Alert>}
       </div>
-      <BillViewer url={scan.photoUrl} size={scan.photoSize} box={active && scan.fields[active].box} label={active ? LABELS[active] : ""} />
+      <BillViewer url={scan.photoUrl} size={scan.photoSize} box={active ? spots[active]?.box : undefined} label={active ? spots[active]?.label ?? "" : ""} />
       <div className="review-fields">
         {GROUPS.map((g) => <fieldset key={g.title}><legend>{g.title}</legend>{g.keys.map(row)}</fieldset>)}
+        <ItemsEditor scan={scan} draft={draft.items} errors={errors} onChange={setItems} onFocus={setActive} onSettled={goOn} />
         {message && <Alert>{message}</Alert>}
         <div className="save">
           <button type="button" onClick={retake}>Scan again</button>
@@ -147,15 +155,16 @@ function Review({ scan }: { scan: api.ScanResponse }) {
 
 const source = (f: Field, value: string) => value !== f.value ? "" : f.source === "qr" ? "From the QR code" : f.source === "po-list" ? "Matches the PO list" : "";
 
-/** The part of the photo this value came from, enlarged. For phones, where the whole bill does not fit beside the form. */
-function Strip({ box, scan }: { box: NonNullable<Field["box"]>; scan: api.ScanResponse }) {
-  const { width, height } = scan.photoSize;
-  const pad = 0.6 * box.h * height;
-  const x = Math.max(0, box.x * width - pad * 2), y = Math.max(0, box.y * height - pad);
-  const w = Math.min(width - x, box.w * width + pad * 4), h = Math.min(height - y, box.h * height + pad * 2);
-  return (
-    <svg className="strip" viewBox={`${x} ${y} ${w} ${h}`} role="img" aria-label="This detail on the bill">
-      <image href={scan.photoUrl} width={width} height={height} />
-    </svg>
-  );
+/** Where each input's value is on the bill, so the viewer can zoom to it. */
+function spotsOf(scan: api.ScanResponse, draft: ItemsDraft) {
+  const spots: Record<string, { box?: Field["box"]; label: string }> = {};
+  for (const k of ORDER) spots[k] = { box: scan.fields[k].box, label: LABELS[k] };
+  draft.rows.forEach((r, n) => {
+    const read = scan.items.rows.find((x) => x.line === r.line);
+    for (const k of ["material", "hsn", "quantity", "unit"] as const) spots[cellId(r, k)] = { box: read?.[k].box, label: `Item ${n + 1}, ${LABELS[k].toLowerCase()}` };
+    const flagged = read && (["material", "quantity", "unit", "hsn"] as const).find((k) => read[k].status === "check");
+    spots[rowId(r)] = { box: read?.[flagged ?? "material"].box ?? read?.quantity.box, label: `Item ${n + 1}` };
+  });
+  spots[countId] = { label: "Items" };
+  return spots;
 }

@@ -15,3 +15,6 @@ tbody tr { position:relative; } tbody tr:hover { background:#f5f8f8; }
 .bill dl { margin-top:20px; } .bill dl div { display:grid; grid-template-columns:130px minmax(0,1fr); gap:16px; padding:10px 0; border-bottom:1px solid var(--line); } dt { color:var(--muted); } dd { margin:0; font-weight:550; overflow-wrap:anywhere; }
 .bill-grid img { display:block; width:100%; margin-top:28px; background:var(--paper); }
 @media (min-width:1000px) { .bill-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:56px; } .bill-grid img { margin:0; } }
+.material small { display:block; }
+.saved-items { margin:0; padding:0; list-style:none; border-top:1px solid var(--line); }
+.saved-items li { display:flex; justify-content:space-between; gap:16px; padding:10px 0; border-bottom:1px solid var(--line); } .saved-items small { display:block; } .saved-items span:first-child { min-width:0; overflow-wrap:anywhere; font-weight:550; }
