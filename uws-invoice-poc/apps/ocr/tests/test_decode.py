@@ -78,3 +78,11 @@ def test_office_file(head):
 
 def test_other_file():
     assert error(b"hello") == "not_an_image"
+
+
+def test_every_page_is_opened_up_to_the_limit():
+    imgs, pages = main.decode_pages(as_pdf(a4("red"), a4("blue"), a4("green")))
+    assert pages == 3 and len(imgs) == 3
+    assert imgs[1][100, 100][0] > 200  # blue
+    imgs, pages = main.decode_pages(as_pdf(*[a4("white")] * (main.MAX_PDF_PAGES + 2)))
+    assert pages == main.MAX_PDF_PAGES + 2 and len(imgs) == main.MAX_PDF_PAGES

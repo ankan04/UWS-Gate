@@ -5,16 +5,41 @@ It knows nothing about invoices. Field picking lives in packages/domain (TypeScr
 import base64
 import json
 import threading
+from pathlib import Path
 
 import cv2
 import numpy as np
+import openvino
 import pypdfium2 as pdfium
+import rapidocr_onnxruntime
 import zxingcpp
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from rapidocr_onnxruntime import RapidOCR
 
 app = FastAPI(title="UWS OCR")
-engine = RapidOCR()
+
+
+class FastModel:
+    """Runs one of RapidOCR's own models with OpenVINO: about 3 times faster on a CPU, same text."""
+    core = openvino.Core()
+
+    def __init__(self, name):
+        path = Path(rapidocr_onnxruntime.__file__).parent / "models" / name
+        self.model = self.core.compile_model(path, "CPU", {"PERFORMANCE_HINT": "LATENCY"})
+
+    def __call__(self, batch):
+        result = self.model([batch])
+        return [result[out].copy() for out in self.model.outputs]
+
+
+def fast_engine():
+    ocr = RapidOCR()
+    ocr.text_det.infer = FastModel("ch_PP-OCRv4_det_infer.onnx")
+    ocr.text_rec.session = FastModel("ch_PP-OCRv4_rec_infer.onnx")
+    return ocr
+
+
+engine = fast_engine()
 lock = threading.Lock()  # one scan at a time; the models already use every core
 pdf_lock = threading.Lock()  # PDFium is not thread-safe
 
@@ -26,6 +51,7 @@ LARGE_PHOTO_PASSES = (("contrast", 1920), ("sharp", 1920), ("contrast", 1600))
 MIN_CONF = 0.3  # keep blurry text; the vote and the guard deal with it
 MAX_PIXELS = 60_000_000
 PDF_SIDE = 3500  # longest side in pixels: A4 at about 300 dpi, enough for the dense e-invoice QR
+MAX_PDF_PAGES = 5  # each page takes about 10 seconds to read
 OFFICE_HEADS = (b"PK\x03\x04", bytes.fromhex("d0cf11e0a1b11ae1"))  # docx/xlsx, doc/xls
 
 
@@ -120,14 +146,17 @@ def read_qr(img):
 
 
 def decode_pdf(raw):
-    """Return (first page as an image, number of pages)."""
+    """Return (the first pages as images, number of pages in the file)."""
     with pdf_lock:
         try:
             with pdfium.PdfDocument(raw) as pdf:
                 pdf.init_forms()  # so filled-in form fields are drawn too
-                page = pdf[0]
-                pixels = page.render(scale=PDF_SIDE / max(page.get_size())).to_numpy()
-                return pixels[:, :, :3].copy(), len(pdf)  # drop any alpha; copy before the PDF closes
+                images = []
+                for n in range(max(1, min(len(pdf), MAX_PDF_PAGES))):
+                    page = pdf[n]
+                    pixels = page.render(scale=PDF_SIDE / max(page.get_size())).to_numpy()
+                    images.append(pixels[:, :, :3].copy())  # drop any alpha; copy before the PDF closes
+                return images, len(pdf)
         except pdfium.PdfiumError as e:
             locked = getattr(e, "err_code", None) == pdfium.raw.FPDF_ERR_PASSWORD
             raise HTTPException(422, "pdf_locked" if locked else "pdf_damaged")
@@ -136,20 +165,27 @@ def decode_pdf(raw):
 
 
 def decode(raw):
-    """Return (image, number of pages in the file)."""
+    """Return (first page, number of pages in the file)."""
+    images, pages = decode_pages(raw)
+    return images[0], pages
+
+
+def decode_pages(raw):
+    """Return (pages as images, number of pages in the file)."""
     pages = 1
     # imdecode also applies the phone's EXIF rotation
     try:
         img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     except cv2.error:
         img = None
+    images = [img]
     if img is None and b"%PDF-" in raw[:1024]:
-        img, pages = decode_pdf(raw)
-    if img is None:
+        images, pages = decode_pdf(raw)
+    if images[0] is None:
         raise HTTPException(422, "office_file" if raw.startswith(OFFICE_HEADS) else "not_an_image")
-    if img.shape[0] * img.shape[1] > MAX_PIXELS or min(img.shape[:2]) < 50:
+    if any(i.shape[0] * i.shape[1] > MAX_PIXELS or min(i.shape[:2]) < 50 for i in images):
         raise HTTPException(422, "bad_image_size")
-    return img, pages
+    return images, pages
 
 
 @app.get("/health")
@@ -157,15 +193,24 @@ def health():
     return {"ok": True}
 
 
-@app.post("/read")
-def read(photo: UploadFile = File(...), qr_photo: UploadFile | None = File(None)):
-    img, pages = decode(photo.file.read())
-    qr_img = decode(qr_photo.file.read())[0] if qr_photo else None
-    with lock:
-        img, turn = upright(img)
-        page, passes = read_lines(img)
-        qr = (read_qr(qr_img) if qr_img is not None else None) or read_qr(img)
+def read_page(img):
+    img, turn = upright(img)
+    page, passes = read_lines(img)
     sharpness = float(cv2.Laplacian(cv2.cvtColor(page, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
     ok, jpg = cv2.imencode(".jpg", resize_to(img, min(2000, max(img.shape[:2]))), [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return {"pages": pages, "rotated": turn, "sharpness": round(sharpness, 1), "width": page.shape[1], "height": page.shape[0],
-            "passes": passes, "qr": qr, "uprightJpeg": base64.b64encode(jpg).decode()}
+    return img, {"rotated": turn, "sharpness": round(sharpness, 1), "width": page.shape[1], "height": page.shape[0],
+                 "passes": passes, "uprightJpeg": base64.b64encode(jpg).decode()}
+
+
+@app.post("/read")
+def read(photo: UploadFile = File(...), qr_photo: UploadFile | None = File(None)):
+    """The first page, with any other pages under `more`."""
+    images, pages = decode_pages(photo.file.read())
+    qr_img = decode(qr_photo.file.read())[0] if qr_photo else None
+    with lock:
+        results = [read_page(i) for i in images]
+        qr = read_qr(qr_img) if qr_img is not None else None
+        for img, _ in results:
+            qr = qr or read_qr(img)
+    first, *more = [r for _, r in results]
+    return {**first, "pages": pages, "qr": qr, "more": more}

@@ -36,12 +36,12 @@ export const itemsWaiting = (d: ItemsDraft, list: ItemList) => [
 ];
 
 interface Props {
-  scan: ScanResponse; draft: ItemsDraft; errors: Record<string, string | undefined>;
+  scan: ScanResponse; list: ItemList; draft: ItemsDraft; errors: Record<string, string | undefined>;
   onChange: (d: ItemsDraft) => void; onFocus: (id: string) => void; onSettled: (id: string) => void;
 }
 
-export function ItemsEditor({ scan, draft, errors, onChange, onFocus, onSettled }: Props) {
-  const list = scan.items, n = draft.rows.length;
+export function ItemsEditor({ scan, list, draft, errors, onChange, onFocus, onSettled }: Props) {
+  const n = draft.rows.length;
   const [removed, setRemoved] = useState<{ row: DraftItem; at: number } | null>(null);
   const change = (rows: DraftItem[], nextKey = draft.nextKey) => onChange({ rows, nextKey, confirmed: null });
   const edit = (r: DraftItem, k: ItemKey, value: string) => change(draft.rows.map((x) => (x === r ? { ...x, [k]: value, checked: [...new Set([...x.checked, k])] } : x)));

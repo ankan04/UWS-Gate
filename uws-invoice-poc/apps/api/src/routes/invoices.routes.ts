@@ -7,6 +7,7 @@ import * as service from "../services/invoices.service";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxPhotoMb * 1024 * 1024, files: 2 } });
 const id = z.uuid();
+const page = z.coerce.number().int().min(1).max(100).default(1);
 export const router = Router();
 
 router.post("/invoices/scan", upload.fields([{ name: "photo", maxCount: 1 }, { name: "qrPhoto", maxCount: 1 }]), async (req, res) => {
@@ -22,5 +23,5 @@ router.post("/invoices", async (req, res) => {
 router.get("/invoices", async (_req, res) => { res.json(await service.listInvoices()); });
 router.get("/invoices/:id", async (req, res) => { res.json(await service.getInvoice(id.parse(req.params.id))); });
 router.get("/scans/:id/photo", async (req, res) => {
-  res.sendFile(await service.scanPhotoPath(id.parse(req.params.id)));
+  res.sendFile(await service.scanPhotoPath(id.parse(req.params.id), page.parse(req.query.page)));
 });

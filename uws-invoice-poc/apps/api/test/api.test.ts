@@ -10,10 +10,11 @@ import { scanOf, TestBill } from "../../../packages/domain/test/bill";
 
 // These tests wipe the database, so they refuse one that is not clearly a test database
 if (!/test/i.test(new URL(process.env.TEST_DATABASE_URL ?? "postgres://none/none").pathname)) throw new Error('Set TEST_DATABASE_URL to a throwaway database with "test" in its name.');
-let bill: TestBill, pages = 1;
-const reader = createServer((req, res) => { req.resume().on("end", () => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ ...scanOf(bill), pages, uprightJpeg: "" })); }); });
+let bill: TestBill, pages = 1, extra: TestBill[] = [];
+const reader = createServer((req, res) => { req.resume().on("end", () => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ ...scanOf(bill), pages, uprightJpeg: "", more: extra.map((b) => ({ ...scanOf(b), uprightJpeg: Buffer.from("page").toString("base64") })) })); }); });
 await new Promise<void>((r) => reader.listen(0, r));
-Object.assign(process.env, { DATABASE_URL: process.env.TEST_DATABASE_URL, OCR_URL: `http://localhost:${(reader.address() as AddressInfo).port}`, PHOTO_DIR: await mkdtemp(path.join(tmpdir(), "uws-")) });
+Object.assign(process.env, { DATABASE_URL: process.env.TEST_DATABASE_URL, OCR_URL: `http://localhost:${(reader.address() as AddressInfo).port}`, READ_ITEMS: "on", READ_ALL_DETAILS: "on", PHOTO_DIR: await mkdtemp(path.join(tmpdir(), "uws-")) });
+const { config } = await import("../src/config");
 const { app } = await import("../src/app");
 const { migrate, pool } = await import("../src/db");
 const server = app.listen(0);
@@ -134,4 +135,61 @@ test("a PO can list several materials", async () => {
   await pool.query("INSERT INTO purchase_order_items (po_no, line_no, material) VALUES ('4511111111', 1, 'Wood Chips'), ('4511111111', 2, 'Black Pepper') ON CONFLICT DO NOTHING");
   const { findPurchaseOrders } = await import("../src/repositories/masters.repository");
   assert.deepEqual((await findPurchaseOrders(["4511111111"]))[0].materials, ["Wood Chips", "Black Pepper"]);
+});
+
+/** The normal setting: items are not read. */
+async function plainScan(b: TestBill, more: TestBill[] = []) {
+  config.readItems = false; extra = more;
+  try { return await scan(b, 1 + more.length); } finally { config.readItems = true; extra = []; }
+}
+const plainBody = (s: any, details: object[] = []) => { const { items: _i, confirmedCount: _c, ...rest } = body(s, []); return { ...rest, details }; };
+
+test("without items: a bill saves with no items, and everything else is kept", async () => {
+  const s = await plainScan(FIVE);
+  assert.equal(s.items, null);
+  const at = s.details.findIndex((d: any) => d.label === "Total before tax");
+  assert.ok(at >= 0); assert.equal(s.details[at].status, "check");
+  const a = await post(plainBody(s));
+  assert.equal(a.status, 201, JSON.stringify(a.body));
+  const v = await get(`/invoices/${a.body.id}`);
+  assert.deepEqual([v.items, v.totalKg, itemEdits(v)], [[], null, []]);
+  // Nobody confirmed it, and the saved bill says so
+  assert.equal(v.details.find((d: any) => d.label === "Total before tax").status, "check");
+});
+test("details: checked, changed and cleared values", async () => {
+  const s = await plainScan(FIVE), at = s.details.findIndex((d: any) => d.label === "Total before tax"), read = s.details[at].value;
+  const save = async (d: object) => { const t = await plainScan(FIVE); const r = await post(plainBody(t, [{ index: at, ...d }])); assert.equal(r.status, 201, JSON.stringify(r.body)); return [r.body.details.find((x: any) => x.label === "Total before tax"), r.body.edits.filter((e: any) => e.field === "detail")]; };
+  const edit = (saved: string) => [{ field: "detail", label: "Total before tax", read, saved }];
+  assert.deepEqual(await save({ value: read, checked: true }), [{ label: "Total before tax", group: "money", value: read, status: "ok" }, []]);
+  assert.deepEqual(await save({ value: "99.00", checked: false }), [{ label: "Total before tax", group: "money", value: "99.00", status: "ok" }, edit("99.00")]);
+  assert.deepEqual(await save({ value: "", checked: false }), [undefined, edit("")]);
+  assert.equal((await post(plainBody(s, [{ index: -1, value: "x", checked: true }]))).status, 400);
+});
+test("vehicle and company may be left out, but wrong ones are still refused", async () => {
+  const s = await plainScan(FIVE), send = (x: object) => post({ ...plainBody(s), ...x });
+  assert.equal((await send({ vehicleNo: "HELLO" })).status, 400);
+  assert.equal((await send({ buyerGstin: "27AAAAA0000A1Z5" })).status, 422);
+  for (const k of ["supplier", "invoiceNo", "invoiceDate"]) assert.equal((await send({ [k]: "" })).status, 400, k);
+  const r = await send({ vehicleNo: "", buyerGstin: "" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual([r.body.vehicleNo, r.body.company, r.body.poMatched], [null, null, false]);
+  assert.ok((await get("/invoices")).some((x: any) => x.id === r.body.id));
+});
+test("each page has its own picture", async () => {
+  const s = await plainScan(FIVE, [FIVE]);
+  assert.equal(s.pageSizes.length, 2);
+  assert.equal(await (await fetch(`${base}/scans/${s.scanId}/photo?page=2`)).text(), "page");
+  assert.equal((await fetch(`${base}/scans/${s.scanId}/photo?page=3`)).status, 404);
+  assert.equal((await fetch(`${base}/scans/${s.scanId}/photo?page=x`)).status, 400);
+  const r = await post(plainBody(s)); assert.equal(r.body.pageCount, 2);
+});
+test("the normal setting keeps only invoice details, contacts and tax numbers", async () => {
+  config.readAllDetails = false;
+  try {
+    const s = await plainScan(FIVE);
+    assert.deepEqual([s.details.filter((d: any) => !["invoice", "contact"].includes(d.group)), s.otherText], [[], []]);
+    const r = await post(plainBody(s));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual([r.body.details.some((d: any) => d.group === "money"), r.body.otherText], [false, []]);
+  } finally { config.readAllDetails = true; }
 });

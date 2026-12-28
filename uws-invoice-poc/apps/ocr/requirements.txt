@@ -1,5 +1,6 @@
 rapidocr-onnxruntime==1.4.4
 onnxruntime==1.32.0
+openvino==2026.5.1
 opencv-python==5.1.0.95
 numpy==2.5.5
 zxing-cpp==3.2.2

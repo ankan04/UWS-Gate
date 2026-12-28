@@ -219,6 +219,9 @@ function readTable(lines: OcrLine[]): Table | null {
   return { rows, totals, beforeTax, charges, stray };
 }
 
+/** Total before tax, from its label or the tax summary. */
+export const beforeTaxOf = (lines: OcrLine[]) => readTable(lines)?.beforeTax;
+
 /** The same row in each read sits at the same height on the page. */
 function matchRows(passes: Row[][]): Row[][] {
   const groups: { rows: (Row | undefined)[]; y: number }[] = [];

@@ -1,16 +1,18 @@
-import type { Company, Fields, ItemList } from "@uws/domain";
+import type { Company, Detail, DetailGroup, Fields, ItemList } from "@uws/domain";
 
 export interface ScanResponse {
-  scanId: string; photoUrl: string; photoSize: { width: number; height: number };
-  fields: Fields; items: ItemList; companies: Company[]; pages: number; retake: string | null;
+  scanId: string; photoUrl: string; pageSizes: { width: number; height: number }[];
+  /** items is null when item rows are not read. */
+  fields: Fields; items: ItemList | null; details: Detail[]; otherText: string[]; companies: Company[]; pages: number; retake: string | null;
 }
 export interface InvoiceItem { line: number; material: string; hsn: string | null; quantity: number; unit: string; quantityKg: number | null }
 export interface Invoice {
-  id: string; supplier: string; supplierGstin: string | null; company: string; invoiceNo: string; invoiceDate: string; poNo: string | null;
-  poMatched: boolean; vehicleNo: string; ewayBillNo: string | null; items: InvoiceItem[];
+  id: string; supplier: string; supplierGstin: string | null; company: string | null; invoiceNo: string; invoiceDate: string; poNo: string | null;
+  poMatched: boolean; vehicleNo: string | null; ewayBillNo: string | null; items: InvoiceItem[];
   /** The known weight. weightPartial: some items are counted, not weighed. */
   totalKg: number | null; weightPartial: boolean;
-  edits: { field: string; item?: number; read: string; saved: string }[]; createdAt: string; photoUrl?: string;
+  details: { label: string; group: DetailGroup; value: string; status: "ok" | "check" }[]; otherText: string[]; pageCount: number;
+  edits: { field: string; label?: string; item?: number; read: string; saved: string }[]; createdAt: string; photoUrl?: string;
 }
 export class ApiError extends Error {
   constructor(message: string, public fields: Record<string, string> = {}) { super(message); }

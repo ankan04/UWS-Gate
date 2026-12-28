@@ -91,7 +91,7 @@ function Working() {
   return (
     <p className="working">
       <b role="status">Reading the bill</b>
-      <span>{seconds < 30 ? `${seconds} s. It usually takes about 15.` : `${seconds} s. This one is taking longer than usual.`}</span>
+      <span>{seconds < 30 ? `${seconds} s. A page takes about 15.` : `${seconds} s. Several pages can take a minute or two.`}</span>
     </p>
   );
 }

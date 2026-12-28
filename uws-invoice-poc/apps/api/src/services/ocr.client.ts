@@ -2,7 +2,7 @@ import type { OcrResult } from "@uws/domain";
 import { config } from "../config";
 import { AppError } from "../errors";
 
-export type ReadResult = OcrResult & { uprightJpeg: string; pages: number };
+export type ReadResult = OcrResult & { uprightJpeg: string; pages: number; more?: (OcrResult & { uprightJpeg: string })[] };
 
 const FILE_PROBLEMS: Record<string, string> = {
   pdf_locked: "This PDF has a password. Save a copy without the password and upload that.",
@@ -16,7 +16,7 @@ export async function readPhoto(photo: Buffer, qrPhoto?: Buffer): Promise<ReadRe
   if (qrPhoto) form.append("qr_photo", new Blob([new Uint8Array(qrPhoto)]), "qr");
   let res: Response;
   try {
-    res = await fetch(`${config.ocrUrl}/read`, { method: "POST", body: form, signal: AbortSignal.timeout(90_000) });
+    res = await fetch(`${config.ocrUrl}/read`, { method: "POST", body: form, signal: AbortSignal.timeout(240_000) });
   } catch {
     throw new AppError(503, "ocr_unavailable", "The reader is not responding. Try again in a minute.");
   }

@@ -111,7 +111,7 @@ export function totalWeight(items: { quantityKg: number | null }[]): { kg: numbe
 /** Invoice numbers have no fixed format, so any repair here must be shown to the guard. */
 export function parseInvoiceNo(line: string): { value: string; repaired: boolean; suspicious: boolean } | null {
   const t = line.toUpperCase().replace(/\s/g, "").replace(/^[:.\-]+/, "");
-  if (!/^[A-Z0-9][A-Z0-9\/\-]{2,24}$/.test(t) || !/\d/.test(t) || parseDate(line)) return null;
+  if (!/^[A-Z0-9][A-Z0-9#\/\-]{2,24}$/.test(t) || !/\d/.test(t) || parseDate(line)) return null;
   const parts = t.split("/");
   // A prefix like 5IMC0/ is letters that were read as digits
   const letters = parts[0].replace(/[^A-Z]/g, "").length;

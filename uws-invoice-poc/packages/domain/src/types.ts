@@ -29,6 +29,8 @@ export interface Field {
   alternatives: string[];
   /** Where it is on the upright photo, as fractions 0..1, so the screen can show that strip. */
   box?: { x: number; y: number; w: number; h: number };
+  /** Page it is on, from 1. Page 1 if left out. */
+  page?: number;
 }
 export type Fields = Record<FieldKey, Field>;
 
@@ -45,3 +47,9 @@ export type ItemKey = (typeof ITEM_KEYS)[number];
 export type Item = { line: number } & Record<ItemKey, Field>;
 /** status is about the list being complete. Each cell has a status of its own. */
 export interface ItemList { rows: Item[]; status: "ok" | "check"; note?: string }
+
+export type DetailGroup = "supplier" | "buyer" | "invoice" | "transport" | "money" | "bank" | "contact" | "other";
+/** Anything else printed on the bill, under its own label. */
+export interface Detail extends Field { label: string; group: DetailGroup; page: number }
+/** A whole bill except its items. `otherText` is what had no label. */
+export interface Invoice { fields: Fields; details: Detail[]; otherText: string[] }

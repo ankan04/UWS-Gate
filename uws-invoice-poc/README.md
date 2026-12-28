@@ -21,7 +21,7 @@ Needs Node 22, Python 3.12 (not 3.13: pip would pick an old OCR version) and Pos
     npm run api                  # http://localhost:4000
     npm run web                  # http://localhost:5173
 
-Settings (environment variables): `DATABASE_URL`, `OCR_URL`, `PHOTO_DIR`, `PORT`.
+Settings (environment variables): `DATABASE_URL`, `OCR_URL`, `PHOTO_DIR`, `PORT`, `READ_ITEMS`.
 
 ## Where things are
 | Folder | What |
@@ -38,15 +38,21 @@ Demo companies and POs are at the bottom of `apps/api/sql/001_init.sql`.
 - **check**: the reads differ or a rule failed; the guard must confirm it
 - **missing**: not found; the guard types it
 
+## What is read
+- **Main details**: supplier, GSTINs, invoice number and date, PO, vehicle, e-way bill. Supplier, invoice number and invoice date are required; a missing vehicle or company gives a warning
+- **Also kept** (`packages/domain/src/details.ts`): invoice details (due date, terms, order numbers, reference), contacts and tax numbers. These never stop a bill being saved; ones nobody confirmed are saved as "Not checked"
+- **Dropped**: addresses, transport, money, bank details, labels it does not know, and text with no label. Set `READ_ALL_DETAILS=on` for the API to keep them. Money is then ok only if it adds up: total before tax + tax + charges = grand total
+- **Item rows are skipped**, and so is the total quantity. Set `READ_ITEMS=on` for the API to read items again (page 1 only)
+
 ## PDFs
-Only page 1 is read; the guard is told when there are more pages and must add the other items by hand. PDFs with a password and Word/Excel files are refused with a message.
+The first 5 pages are read, about 5 to 10 seconds each on a laptop. The models run on OpenVINO; the first scan after a start is slower. PDFs with a password and Word/Excel files are refused with a message.
 OCR service tests: `pip install -r requirements-dev.txt`, then `python -m pytest` in `apps/ocr`.
 
 ## Labels and dates it understands
 A label and its value can be in separate boxes or the same one ("Invoice No. 1213 Dated 18-Dec-26"), for the invoice number and date, PO, vehicle and e-way bill numbers. Label names are in `packages/domain/src/labels.ts`.
 Dates can be `18-Dec-26`, `25th Jan 2016`, `January 25, 2016` or `2016-01-25`. Dates in numbers only are day/month/year.
 
-## How the item list gets its status
+## How the item list gets its status (only with `READ_ITEMS=on`)
 - **ok**: the item amounts add up to the total before tax (within 1 rupee), or the QR item count matches, and nothing disagrees
 - **check**: anything else. The guard must count the items and confirm. Changing a row afterwards asks again
 - Serial numbers and weight totals can only show that something is missing. They never prove the list is complete

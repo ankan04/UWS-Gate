@@ -4,18 +4,21 @@ import * as api from "../api";
 import { Alert } from "../components/Alert";
 import { Icon } from "../components/Icon";
 import { Plate } from "../components/Plate";
-import { dayTime, items, weight } from "../format";
+import { dayTime } from "../format";
 import { useLoad } from "../useLoad";
 
 const LIST_LIMIT = 100; // the API returns at most this many
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-const matches = (b: api.Invoice, q: string) => [b.supplier, b.invoiceNo, b.vehicleNo, b.company, b.poNo ?? "", ...b.items.map((i) => i.material)].some((v) => squash(v).includes(q));
+const matches = (b: api.Invoice, q: string) => [b.supplier, b.invoiceNo, b.vehicleNo ?? "", b.company ?? "", b.poNo ?? "", ...b.items.map((i) => i.material), ...b.details.map((d) => d.value)].some((v) => squash(v).includes(q));
+
+const total = (b: api.Invoice) => b.details.find((d) => d.label === "Grand total");
 
 export function BillsPage() {
   const saved = (useLocation().state as { saved?: { id: string; invoiceNo: string } } | null)?.saved;
   const { data, error, retry } = useLoad(api.list);
   const [query, setQuery] = useState("");
   const rows = data?.filter((b) => matches(b, squash(query)));
+  const totals = !!data?.some(total); // only read when the API is set to read everything
 
   return (
     <div className="page bills">
@@ -23,7 +26,7 @@ export function BillsPage() {
         <h1>Saved bills</h1>
         {!!data?.length && (
           <label className="search"><Icon name="search" /><span className="sr">Search saved bills</span>
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Supplier, vehicle or material" /></label>
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Supplier, vehicle or any detail" /></label>
         )}
       </div>
       {saved && <Alert tone="success">Bill {saved.invoiceNo} saved. <Link to={`/bills/${saved.id}`}>Open it</Link></Alert>}
@@ -33,14 +36,13 @@ export function BillsPage() {
       {!!data?.length && !rows?.length && <div className="empty"><h2>No bill matches “{query}”</h2><button type="button" onClick={() => setQuery("")}>Clear search</button></div>}
       {!!rows?.length && (
         <table>
-          <thead><tr><th>Supplier</th><th>Vehicle</th><th>Items</th><th className="num">Weight</th><th>For</th><th>Saved</th></tr></thead>
+          <thead><tr><th>Supplier</th><th>Vehicle</th>{totals && <th className="num">Grand total</th>}<th>For</th><th>Saved</th></tr></thead>
           <tbody>{rows.map((b) => (
             <tr key={b.id}>
               <td className="who"><Link to={`/bills/${b.id}`}>{b.supplier}</Link><small>{b.invoiceNo}</small></td>
               <td className="vehicle"><Plate number={b.vehicleNo} /></td>
-              <td className="material">{b.items[0].material}{b.items.length > 1 && <small>and {items(b.items.length - 1)} more</small>}</td>
-              <td className="num">{weight(b)}</td>
-              <td className="for">{b.company}</td>
+              {totals && <td className="num total">{total(b)?.value ?? "Not read"}{total(b)?.status === "check" && <small className="unconfirmed">Not checked</small>}</td>}
+              <td className="for">{b.company ?? "None of ours"}</td>
               <td className="when">{dayTime(b.createdAt)}</td>
             </tr>
           ))}</tbody>

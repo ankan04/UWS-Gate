@@ -8,7 +8,7 @@ services:
     build: apps/ocr
   api:
     build: { context: ., dockerfile: apps/api/Dockerfile }
-    environment: { DATABASE_URL: "postgres://uws:uws@db:5432/uws", OCR_URL: "http://ocr:8000", PHOTO_DIR: /photos }
+    environment: { DATABASE_URL: "postgres://uws:uws@db:5432/uws", OCR_URL: "http://ocr:8000", PHOTO_DIR: /photos, READ_ITEMS: "${READ_ITEMS:-}", READ_ALL_DETAILS: "${READ_ALL_DETAILS:-}" }
     volumes: [photos:/photos]
     depends_on: { db: { condition: service_healthy }, ocr: { condition: service_started } }
   web:

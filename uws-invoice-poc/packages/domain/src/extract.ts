@@ -82,6 +82,13 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
     break;
   }
   out.invoiceNo = settle([...inBox("invoiceNo", invoiceNoIn), ...(heading ? [heading] : [])]);
+  if (!out.invoiceNo) {
+    // "INVOICE 0012820" or "INVOICE#AB-550"
+    out.invoiceNo = settle(lines.flatMap((line) => {
+      const no = line.text.match(/^\s*(?:tax\s*)?invoice\s*[#:]*\s*(?=\S*\d)([^\s#:]\S*)$/i), v = no && invoiceNoIn(no[1]);
+      return v && /[#\s\d]/.test(line.text.replace(/^\s*(?:tax\s*)?invoice/i, "")[0]) ? [{ ...v, conf: line.conf, line }] : [];
+    }));
+  }
   let invoiceLine = out.invoiceNo?.line;
   if (!invoiceLine) {
     // Label too blurry: look for a number that contains a financial year, such as ABC/26-27/1136
@@ -107,6 +114,11 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   if (!out.invoiceDate && invoiceLine) {
     const l = lines.filter((x) => parseDate(x.text) && Math.abs(cy(x) - anchor) < 20).sort(near)[0];
     if (l) out.invoiceDate = { value: parseDate(l.text)!, conf: l.conf, line: l, doubt: "Date label was unclear" };
+  }
+
+  if (!out.invoiceDate && !labels("invoiceDate").length && labels("dated").length === 1) {
+    const hit = valueFor(labels("dated")[0], lines, (l) => parseDate(l.text));
+    if (hit) out.invoiceDate = { value: hit.value, conf: hit.line.conf, line: hit.line, doubt: "The bill only says “Date”" };
   }
 
   // PO number
