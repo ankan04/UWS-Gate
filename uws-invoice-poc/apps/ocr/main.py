@@ -92,6 +92,38 @@ def upright(img):
     return (cv2.rotate(img, code[turn]) if turn else img), turn
 
 
+def straighten(img):
+    """Return (image with level text, the 2x3 matrix used). The matrix is None if nothing was done.
+
+    A photo tilted by a few degrees puts a value level with the label of the row above it.
+    """
+    small = resize_to(img, 1280)
+    boxes, _ = engine.text_det(small)
+    if boxes is None or len(boxes) < 8:
+        return img, None
+    slopes = [np.degrees(np.arctan2(b[1][1] - b[0][1], b[1][0] - b[0][0])) for b in boxes if b[1][0] - b[0][0] > 100]
+    tilt = float(np.median(slopes)) if len(slopes) >= 5 else 0.0
+    if not 0.4 < abs(tilt) < 15:
+        return img, None
+    h, w = img.shape[:2]
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), tilt, 1)
+    cos, sin = abs(m[0, 0]), abs(m[0, 1])
+    new_w, new_h = int(h * sin + w * cos), int(h * cos + w * sin)
+    m[:, 2] += (new_w - w) / 2, (new_h - h) / 2
+    return cv2.warpAffine(img, m, (new_w, new_h), flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255)), m
+
+
+def at_edge(box, scale, m, shape):
+    """Whether a line of text touches the edge of the original photo, so its end may be cut off."""
+    h, w = shape[:2]
+    pts = np.array(box, dtype=float) * scale
+    if m is not None:
+        back = cv2.invertAffineTransform(m)
+        pts = pts @ back[:, :2].T + back[:, 2]
+    near = 0.006 * max(h, w)
+    return bool((pts[:, 0] < near).any() or (pts[:, 0] > w - near).any())
+
+
 def enhance(img, how):
     if how == "sharp":
         return cv2.addWeighted(img, 2, cv2.GaussianBlur(img, (0, 0), 1.5), -1, 0)
@@ -101,8 +133,12 @@ def enhance(img, how):
     return cv2.cvtColor(cv2.merge((light, a, b)), cv2.COLOR_LAB2BGR)
 
 
-def read_lines(img):
-    """Line positions are always given on a page whose longest side is 1280."""
+def read_lines(img, m=None, shape=None):
+    """Line positions are always given on a page whose longest side is 1280.
+
+    m and shape: how the photo was straightened, and its size before that.
+    """
+    shape = shape or img.shape
     page = resize_to(img, 1280)
     passes = []
     for how, side in LARGE_PHOTO_PASSES if max(img.shape[:2]) >= 1900 else SMALL_PHOTO_PASSES:
@@ -114,7 +150,8 @@ def read_lines(img):
             xs = [p[0] / k for p in box]
             ys = [p[1] / k for p in box]
             lines.append({"text": text, "conf": round(float(conf), 3),
-                          "x0": round(min(xs)), "y0": round(min(ys)), "x1": round(max(xs)), "y1": round(max(ys))})
+                          "x0": round(min(xs)), "y0": round(min(ys)), "x1": round(max(xs)), "y1": round(max(ys)),
+                          **({"cut": True} if at_edge(box, max(img.shape[:2]) / side, m, shape) else {})})
         passes.append(lines)
     return page, passes
 
@@ -195,7 +232,9 @@ def health():
 
 def read_page(img):
     img, turn = upright(img)
-    page, passes = read_lines(img)
+    shape = img.shape
+    img, m = straighten(img)
+    page, passes = read_lines(img, m, shape)
     sharpness = float(cv2.Laplacian(cv2.cvtColor(page, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
     ok, jpg = cv2.imencode(".jpg", resize_to(img, min(2000, max(img.shape[:2]))), [cv2.IMWRITE_JPEG_QUALITY, 85])
     return img, {"rotated": turn, "sharpness": round(sharpness, 1), "width": page.shape[1], "height": page.shape[0],

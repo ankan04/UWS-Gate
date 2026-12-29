@@ -31,6 +31,8 @@ export function gstinValid(g: string): boolean {
   return GST_CHARS[(36 - (sum % 36)) % 36] === g[14];
 }
 
+/** The 13th character is a letter or digit, but I and O are nearly always a misread 1 and 0. */
+const GST_FIX: Record<string, string> = { I: "1", O: "0" };
 /** Find a GSTIN anywhere in a line. The checksum must pass, so repairs like 2 -> Z are safe. */
 export function findGstin(line: string): string | null {
   const t = compact(line);
@@ -38,9 +40,11 @@ export function findGstin(line: string): string | null {
   for (let i = 0; i + 15 <= t.length; i++) {
     const f = fit(t.slice(i, i + 15), "DDLLLLLDDDDL*L*");
     if (!f || f.changes > 3) continue;
-    const value = f.value.slice(0, 13) + "Z" + f.value[14];
-    const state = Number(value.slice(0, 2));
-    if (state >= 1 && state <= 38 && gstinValid(value) && (!best || f.changes < best.changes)) best = { value, changes: f.changes };
+    const state = Number(f.value.slice(0, 2));
+    for (const [c, extra] of [[f.value[12], 0], [GST_FIX[f.value[12]], 1]] as const) {
+      const value = c && f.value.slice(0, 12) + c + "Z" + f.value[14], changes = f.changes + extra;
+      if (value && state >= 1 && state <= 38 && gstinValid(value) && (!best || changes < best.changes)) best = { value, changes };
+    }
   }
   return best?.value ?? null;
 }

@@ -3,6 +3,7 @@ import { beforeTaxOf, parseAmount } from "./items";
 import { Company, Detail, DetailGroup, Field, Fields, FieldKey, Invoice, OcrLine, OcrResult } from "./types";
 import { extractFields } from "./extract";
 import { readLabels } from "./labels";
+import { partyHeading, tidyPage } from "./tidy";
 import { Read, vote } from "./vote";
 
 /** Reads everything on a bill except the item rows: labels with values, addresses, money, and any text left over. */
@@ -16,17 +17,18 @@ const add = (group: DetailGroup, names: Record<string, string>, extra: Partial<K
 /** Label shown on screen: other ways it is printed. */
 add("invoice", { "Invoice number": "Invoice No|Tax Invoice No|Bill No|Bill Number|Inv No" }, { field: "invoiceNo" });
 add("invoice", { "Invoice date": "Bill Date|Inv Date|Date of Invoice|Date|Dated|Dt" }, { field: "invoiceDate", date: true });
-add("invoice", { "PO number": "PO No|Purchase Order No|Purchase Order Number|Buyers Order No|Buyer Order No" }, { field: "poNo" });
+add("invoice", { "PO number": "PO No|Purchase Order No|Purchase Order Number|Buyers Order No|Buyer Order No|PO Number & Date|PO No & Date|Cust Ord No|Customer Order No|Customer PO No" }, { field: "poNo" });
 add("transport", { "Vehicle number": "Vehicle No|Motor Vehicle No|Lorry No|Truck No" }, { field: "vehicleNo" });
 add("transport", { "E-way bill number": "E Way Bill No|E Way Bill" }, { field: "ewayBillNo" });
-add("invoice", { "Due date": "Payment Date|Payment Due Date|Total Due By", "Order date": "", "PO date": "", "OC date": "", "Acknowledgement date": "Ack Date", "Delivery note date": "" }, { date: true });
+add("invoice", { "Due date": "Payment Date|Payment Due Date|Total Due By", "Order date": "", "PO date": "Cust Ord Date|Customer Order Date", "OC date": "", "Acknowledgement date": "Ack Date", "Delivery note date": "" }, { date: true });
 add("invoice", {
-  "Order number": "Order No", "OC number": "OC No", "SO number": "SO No", "Customer ID": "Customer No|Customer Number|Client ID", Terms: "", "Payment terms": "Terms of Payment|Mode/Terms of Payment",
+  "Order number": "Order No", "OC number": "OC No", "SO number": "SO No", "Customer ID": "Customer No|Customer Number|Client ID", Terms: "", "Payment terms": "Payment Term|Terms of Payment|Mode/Terms of Payment",
   Salesperson: "Sales Person", IRN: "IRN No|IRN Number", "Acknowledgement number": "Ack No", "Place of supply": "", "Reverse charge": "", Reference: "Reference No|Reference No & Date|Ref No",
   "Other references": "", "Delivery note": "Delivery Note No", Instructions: "Special Instructions|Comments or special instructions|Comments", State: "State Name", "Payment status": "",
 });
 add("transport", { Destination: "", "Dispatched through": "Despatched through", "Dispatch document": "Dispatch Doc No", "LR number": "LR No|Bill of Lading|Bill of Lading/LR-RR No|LR-RR No", "Terms of delivery": "", Transporter: "Transporter Name", "Transporter GSTIN": "", Driver: "Driver Name", "Mode of transport": "" });
-add("contact", { Phone: "Tel|Telephone|Ph|Phone No|Mobile|Mobile No|Mob|Contact No", Fax: "Fax No", Email: "E-mail|Email ID", Website: "Web", "Contact person": "", GSTIN: "Buyer GSTIN|Supplier GSTIN|GSTIN/UIN|GST No|GSTIN No", PAN: "PAN No", CIN: "CIN No", "VAT number": "VAT No|VAT|VAT ID" });
+add("contact", { Phone: "Tel|Telephone|Ph|Phone No|Mobile|Mobile No|Mob|Contact No", Fax: "Fax No", Email: "E-mail|Email ID", Website: "Web", "Contact person": "", GSTIN: "Buyer GSTIN|Supplier GSTIN|GSTIN/UIN|GST No|GSTIN No", PAN: "PAN No", CIN: "CIN No", TAN: "TAN No", "VAT number": "VAT No|VAT|VAT ID" });
+add("other", { "State code": "", FSSAI: "FSSAI No", "Udyam number": "Udyam No", "IEC number": "IEC No", "LUT number": "LUT No", "LUT date": "LUT Dt", "LR date": "LR Dt", "Type of sale": "", Mode: "", "Freight type": "", "Transport by": "" });
 add("bank", { Bank: "Bank Name|Name of Bank", "Account number": "Account No|A/c No|Acc No|Acc|Bank Account No", IFSC: "IFSC Code", IBAN: "", SWIFT: "Swift Code|BIC", BSB: "BSB No", Branch: "Branch Name", "Account name": "Account Holder" });
 const money = (kind: Money, names: Record<string, string>) => add("money", names, { money: kind });
 money("before", { "Total before tax": "Sub Total|Taxable Value|Taxable Amount|Total Taxable Value|Total Taxable Amount|Assessable Value|Total Amount before tax|Net Total" });
@@ -81,7 +83,7 @@ function pairIn(text: string): { label: string; value: string } | null {
   const k = n && known.get(compact(n[1]));
   return n && k && !k.money && !k.date ? { label: n[1], value: n[2] } : null;
 }
-const isHeading = (l: OcrLine) => !!labelled(l.text) || !!partyOf(l) || /:\s*$/.test(l.text) || !!pairIn(l.text);
+const isHeading = (l: OcrLine) => !l.value && (!!labelled(l.text) || !!partyOf(l) || /:\s*$/.test(l.text) || !!pairIn(l.text));
 
 interface Found { label: string; group: DetailGroup; at: OcrLine; read: Read; money?: Money; amount?: number; field?: FieldKey }
 /** A table still open at the end of a page: where its money column is. */
@@ -135,6 +137,9 @@ function readPage(lines: OcrLine[], open: Open, isFirst: boolean, supplier: stri
     // The check digit makes small repairs safe
     if (/GSTIN$/.test(k?.label ?? "")) { const g = findGstin(r.value); r = g ? { ...r, value: g } : { ...r, doubt: "Not a valid GSTIN" }; }
     if (k?.money === "skip" || parseQuantity(r.value)) return;
+    const label = k?.label ?? "", t = compact(r.value);
+    if (/^(Phone|Fax)$/.test(label) && t.replace(/\D/g, "").length < 6) return;
+    if ((label === "PAN" && !/^[A-Z]{5}\d{4}[A-Z]$/.test(t)) || (label === "IRN" && !/^[0-9A-F]{64}$/.test(t))) r = { ...r, doubt: `Not a valid ${label}` };
     found.push({ label: k?.label ?? printed.replace(/[\s:.]+$/, "").trim(), group: k?.group ?? "other", field: k?.field, at, read: r });
   };
 
@@ -162,8 +167,10 @@ function readPage(lines: OcrLine[], open: Open, isFirst: boolean, supplier: stri
     block(below ?? right, label, l);
   }
 
+  /** The value sits right under a heading of its own, as in a grid, so it is not for the label to its left. */
+  const taken = (x: OcrLine, l: OcrLine) => free.some((h) => h !== l && h.x0 > l.x1 && heading.get(h) && !pairIn(h.text) && Math.abs(h.x0 - x.x0) < 40 && cy(x) - cy(h) > 0.4 * height(h) && cy(x) - cy(h) < 1.9 * height(h));
   for (const l of free) {
-    if (used.has(l)) continue;
+    if (used.has(l) || l.value) continue;
     const pair = labelled(l.text) ? null : pairIn(l.text);
     const k = labelled(pair ? pair.label : l.text);
     if (pair) {
@@ -174,7 +181,7 @@ function readPage(lines: OcrLine[], open: Open, isFirst: boolean, supplier: stri
     used.add(l);
     if (k?.field && k.field !== "poNo") continue; // read with its own rules in extract.ts
     const plain = (x: OcrLine) => x !== l && !heading.get(x) && !used.has(x);
-    const right = free.filter((x) => plain(x) && x.x0 > l.x1 - 5 && x.x0 - l.x1 < 350 && Math.abs(cy(x) - cy(l)) < 0.7 * height(l)).sort((a, b) => a.x0 - b.x0)[0];
+    const right = free.filter((x) => plain(x) && !taken(x, l) && x.x0 > l.x1 - 5 && x.x0 - l.x1 < 350 && Math.abs(cy(x) - cy(l)) < 0.7 * height(l)).sort((a, b) => a.x0 - b.x0)[0];
     const below = free.filter((x) => plain(x) && cy(x) > cy(l) + 0.4 * height(l) && cy(x) - cy(l) < 3 * height(l) && (Math.abs(x.x0 - l.x0) < 40 || overlap(x, l) > 0)).sort((a, b) => cy(a) - cy(b))[0];
     // Something between the label and the value beside it means that value may be another label's
     // A label in between owns whatever is under it
@@ -260,7 +267,8 @@ function checkMoney(all: Draft[]) {
 const ORDER: DetailGroup[] = ["supplier", "buyer", "invoice", "transport", "money", "bank", "contact", "other"];
 
 /** Everything on the bill except its items. */
-export function extractInvoice(pages: OcrResult[], companies: Company[]): Invoice {
+export function extractInvoice(scanned: OcrResult[], companies: Company[]): Invoice {
+  const pages = scanned.map(tidyPage);
   const each = pages.map((p) => extractFields(p, companies));
   const fields = { ...each[0] };
   each.forEach((f, i) => { if (i) for (const k of Object.keys(f) as FieldKey[]) if (!fields[k].value && f[k].value) fields[k] = { ...f[k], page: i + 1 }; });

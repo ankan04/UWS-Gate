@@ -44,6 +44,12 @@ Demo companies and POs are at the bottom of `apps/api/sql/001_init.sql`.
 - **Dropped**: addresses, transport, money, bank details, labels it does not know, and text with no label. Set `READ_ALL_DETAILS=on` for the API to keep them. Money is then ok only if it adds up: total before tax + tax + charges = grand total
 - **Item rows are skipped**, and so is the total quantity. Set `READ_ITEMS=on` for the API to read items again (page 1 only)
 
+## Photos
+- Tilted photos are made level before reading, so a value is not matched to the label of the row above
+- `packages/domain/src/tidy.ts` takes apart two things read as one box, and tells the buyer's block from the seller's
+- Text that touches the edge of the photo is flagged as cut off. If one of the three reads shows other digits in the same place, the value is flagged too
+- E-invoice QR codes are tried on every scan, but need a sharp full-size photo or a close-up. At 1280 px (WhatsApp) they cannot be read
+
 ## PDFs
 The first 5 pages are read, about 5 to 10 seconds each on a laptop. The models run on OpenVINO; the first scan after a start is slower. PDFs with a password and Word/Excel files are refused with a message.
 OCR service tests: `pip install -r requirements-dev.txt`, then `python -m pytest` in `apps/ocr`.

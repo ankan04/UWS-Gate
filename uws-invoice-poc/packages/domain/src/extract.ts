@@ -1,5 +1,6 @@
 import { compact, findGstin, parseDate, parseInvoiceNo, parseQuantity, parseVehicle, similarity } from "./formats";
 import { readLabels } from "./labels";
+import { blockOf, partyHeading, spaceName, tidyPage } from "./tidy";
 import { Company, FIELD_KEYS, FieldKey, Fields, OcrLine, OcrResult, WEIGHT_UNITS } from "./types";
 import { compactNumber, Read, vote } from "./vote";
 
@@ -8,11 +9,11 @@ const LABELS: Record<string, string[]> = {
   invoiceNo: ["Invoice No", "Invoice Number", "Bill No"],
   invoiceDate: ["Invoice Date"],
   dated: ["Dated", "Date"],
-  poNo: ["PO Number", "PO No", "Buyers Order No", "Purchase Order No"],
+  poNo: ["PO Number", "PO No", "Buyers Order No", "Purchase Order No", "Cust Ord No", "Customer Order No"],
   description: ["Description", "Description of Goods"],
   hsn: ["HSN/SAC", "HSN/SAC Code"],
   transporterGstin: ["Transporter GSTIN"],
-  other: ["OC Number", "IRN Number", "Ack No", "Ack Date", "OC Date", "PO Date", "Payment Date", "Vehicle Number",
+  other: ["OC Number", "IRN Number", "Ack No", "Ack Date", "OC Date", "PO Date", "Cust Ord Date", "Customer Order Date", "Payment Date", "Vehicle Number",
     "Motor Vehicle No", "E Way Bill", "e-Way Bill No", "Delivery Note", "Delivery Note Date", "Dispatch Doc No", "Quantity",
     "Total Quantity", "Rate", "Amount", "Taxable Amount", "Transporter Name", "Payment Terms"],
 };
@@ -35,9 +36,10 @@ function valueFor<T>(label: OcrLine, lines: OcrLine[], parse: (l: OcrLine) => T 
   const h = height(label);
   // Photos are slightly tilted, so two rows can both look "level": height counts for more than distance
   const cost = (l: OcrLine) => l.x0 - label.x1 + 8 * Math.abs(cy(l) - cy(label));
-  const right = lines.filter((l) => l !== label && l.x0 > label.x1 - 5 && Math.abs(cy(l) - cy(label)) < 0.75 * h).sort((a, b) => cost(a) - cost(b))[0];
+  const right = lines.filter((l) => l !== label && l.x0 > label.x1 - 5 && Math.abs(cy(l) - cy(label)) < 0.75 * h).sort((a, b) => cost(a) - cost(b));
   const below = lines.filter((l) => l !== label && Math.abs(l.x0 - label.x0) < 40 && cy(l) > cy(label) + 0.4 * h && cy(l) - cy(label) < 3 * h).sort((a, b) => cy(a) - cy(b))[0];
-  for (const line of [right, below]) {
+  // On a tilted bill two boxes can fit about equally well
+  for (const line of [...right.filter((l) => cost(l) - cost(right[0]) < 40), below]) {
     const value = line && parse(line);
     if (value) return { line, value };
   }
@@ -101,18 +103,21 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
     }
   }
   const anchor = invoiceLine ? cy(invoiceLine) : 0;
-  const near = (a: OcrLine, b: OcrLine) => Math.abs(cy(a) - anchor) - Math.abs(cy(b) - anchor);
-  const dateLabels = labels("invoiceDate").length ? labels("invoiceDate") : labels("dated").sort(near).filter((l) => invoiceLine && Math.abs(cy(l) - anchor) < 40).slice(0, 1);
+  // Some bills print the number twice, and the date may be beside either one
+  const anchors = invoiceLine ? [anchor, ...lines.filter((l) => compact(l.text).includes(compact(out.invoiceNo!.value))).map(cy)] : [];
+  const off = (l: OcrLine) => Math.min(Infinity, ...anchors.map((y) => Math.abs(cy(l) - y)));
+  const near = (a: OcrLine, b: OcrLine) => off(a) - off(b);
+  const dateLabels = labels("invoiceDate").length ? labels("invoiceDate") : labels("dated").sort(near).filter((l) => off(l) < 40).slice(0, 1);
   const dateIn = (text: string) => { const value = parseDate(text.replace(/\s+\d{1,2}:\d{2}.*$/, "")); return value ? { value } : null; };
   out.invoiceDate = settle(inBox("invoiceDate", dateIn));
   // "Dated" alone can belong to anything, so it must be level with the invoice number
-  if (!out.invoiceDate && !labels("invoiceDate").length) out.invoiceDate = settle(inBox("dated", dateIn).filter((r) => invoiceLine && Math.abs(cy(r.line) - anchor) < 40).sort((a, b) => near(a.line, b.line)).slice(0, 1));
+  if (!out.invoiceDate && !labels("invoiceDate").length) out.invoiceDate = settle(inBox("dated", dateIn).filter((r) => off(r.line) < 40).sort((a, b) => near(a.line, b.line)).slice(0, 1));
   if (!out.invoiceDate) for (const label of dateLabels) {
     const hit = valueFor(label, lines, (l) => parseDate(l.text));
     if (hit) { out.invoiceDate = { value: hit.value, conf: hit.line.conf, line: hit.line }; break; }
   }
   if (!out.invoiceDate && invoiceLine) {
-    const l = lines.filter((x) => parseDate(x.text) && Math.abs(cy(x) - anchor) < 20).sort(near)[0];
+    const l = lines.filter((x) => parseDate(x.text) && off(x) < 20).sort(near)[0];
     if (l) out.invoiceDate = { value: parseDate(l.text)!, conf: l.conf, line: l, doubt: "Date label was unclear" };
   }
 
@@ -122,20 +127,28 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   }
 
   // PO number
-  const poIn = (text: string) => { const t = compact(text); return /^\d{6,12}$/.test(t) && !parseDate(text) ? t : null; };
+  const poIn = (text: string) => {
+    const t = compact(text.replace(/^(\d{6,12})\s*[\/|,].*$/, "$1")); // "4500055746/14.12.2026" has the date behind it
+    return /^\d{6,12}$/.test(t) && !parseDate(text) ? t : null;
+  };
   out.poNo = settle(inBox("poNo", (t) => { const value = poIn(t); return value ? { value } : null; }));
   if (!out.poNo) for (const label of labels("poNo")) {
     const hit = valueFor(label, lines, (l) => poIn(l.text));
     if (hit) { out.poNo = { value: hit.value, conf: hit.line.conf, line: hit.line }; break; }
   }
   if (!out.poNo) {
-    const l = lines.find((x) => /^45\d{8}$/.test(x.text.trim())); // both sample POs look like this
-    if (l) out.poNo = { value: l.text.trim(), conf: l.conf, line: l, doubt: "PO label was unclear" };
+    // Nearly all the sample POs look like this
+    out.poNo = settle(lines.flatMap((l) => (l.text.match(/(?<!\d)45\d{8}(?!\d)/g) ?? []).map((value) => ({ value, conf: l.conf, line: l, doubt: "PO label was unclear" }))));
   }
 
   // Fields with a format of their own, wherever they are printed
   out.vehicleNo = settle(inBox("vehicleNo", (t) => { const value = parseVehicle(t); return value ? { value } : null; }));
-  out.ewayBillNo = settle(inBox("ewayBillNo", (t) => (/^\d{12}$/.test(compact(t)) ? { value: compact(t) } : null)));
+  out.ewayBillNo = settle(inBox("ewayBillNo", (t) => {
+    const no = compact(t);
+    if (/^00\d{12}$/.test(no)) return { value: no.slice(2), doubt: "Printed with 00 in front" };
+    return /^\d{12}$/.test(no) ? { value: no } : null;
+  }));
+  const sellers: Read[] = [];
   const transporterRows = labels("transporterGstin").map(cy);
   for (const l of lines) {
     const vehicle = parseVehicle(l.text);
@@ -144,8 +157,9 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
     const gstin = findGstin(l.text);
     if (!gstin) continue;
     if (companies.some((c) => c.gstin === gstin)) out.buyerGstin ??= { value: gstin, conf: l.conf, line: l };
-    else if (!transporterRows.some((y) => Math.abs(y - cy(l)) < height(l))) out.supplierGstin ??= { value: gstin, conf: l.conf, line: l };
+    else if (!transporterRows.some((y) => Math.abs(y - cy(l)) < height(l)) && blockOf(l, lines) !== "buyer") sellers.push({ value: gstin, conf: l.conf, line: l });
   }
+  out.supplierGstin = settle(sellers);
 
   // Quantity: the one printed most often (item row and total row agree), else the largest
   const quantities = lines.flatMap((l) => { const q = parseQuantity(l.text); return q && WEIGHT_UNITS.includes(q.unit) ? [{ ...q, conf: l.conf, line: l }] : []; });
@@ -167,12 +181,27 @@ function readPass(lines: OcrLine[], companies: Company[]): Reads {
   }
 
   // Supplier: the "for <Company>" line above the signature
-  const sign = lines.filter((l) => /^for\s*[A-Z]/i.test(l.text) && /^[Ff]or\s*[A-Z]/.test(l.text) && l.text.length > 7).pop();
-  if (sign) out.supplier = { value: sign.text.replace(/^for\s*/i, "").trim(), conf: sign.conf, line: sign };
+  const signed = (l: OcrLine) => lines.some((x) => /AUTHORI[SZ]ED|AUTH.{0,4}S[IG]/.test(compact(x.text)) && cy(x) > cy(l) && cy(x) - cy(l) < 130);
+  const sign = lines.filter((l) => l.text.length > 7 && (/^[Ff]or\s*[A-Z]/.test(l.text) || (/^[Ff]or\s+[a-z].*[A-Z]/.test(l.text) && signed(l)))).pop();
+  if (sign) out.supplier = named(sign.text.replace(/^for\s*/i, ""), sign);
+  else {
+    // Or the first line under "Consignor"
+    const head = lines.find((l) => partyHeading(l) === "seller");
+    const name = head && lines.filter((l) => cy(l) > cy(head) + 4 && cy(l) - cy(head) < 3 * height(head) && Math.abs(l.x0 - head.x0) < 40 && /[A-Za-z]{4}/.test(l.text) && !/\d/.test(l.text)).sort((a, b) => cy(a) - cy(b))[0];
+    if (name) out.supplier = named(name.text, name);
+  }
+  function named(text: string, line: OcrLine): Read {
+    const value = spaceName(text);
+    if (!line.cut) return { value, conf: line.conf, line };
+    // Cut off by the edge of the photo: the same name may be whole somewhere else
+    const t = compact(value), whole = lines.filter((l) => l !== line && !l.cut && t.length >= 10 && compact(l.text).startsWith(t.slice(0, -1)) && compact(l.text).length <= t.length + 15).map((l) => spaceName(l.text)).sort((a, b) => b.length - a.length)[0];
+    return { value: whole ?? value, conf: line.conf, line, doubt: whole && compact(whole) === t ? undefined : "Cut off at the edge of the photo" };
+  }
   return out;
 }
 
-export function extractFields(ocr: OcrResult, companies: Company[]): Fields {
+export function extractFields(page: OcrResult, companies: Company[]): Fields {
+  const ocr = tidyPage(page);
   const passes = ocr.passes.map((p) => readPass(p, companies));
   const fields = Object.fromEntries(FIELD_KEYS.map((k) => [k, vote(passes.flatMap((p) => (p[k] ? [p[k]] : [])), ocr, k === "quantity" ? compactNumber : undefined)])) as Fields;
 

@@ -1,4 +1,4 @@
-export interface OcrLine { text: string; conf: number; x0: number; y0: number; x1: number; y1: number }
+export interface OcrLine { text: string; conf: number; x0: number; y0: number; x1: number; y1: number; /** Touches the edge of the photo, so part of it may be missing. */ cut?: boolean; /** Printed with a colon in front, so it is a value and never a label. */ value?: boolean }
 
 /** Contents of a GST e-invoice QR. */
 export interface EInvoiceQr {

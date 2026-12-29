@@ -5,11 +5,11 @@ const NAMES: Record<string, string[]> = {
   invoiceNo: ["Invoice No", "Invoice Number", "Tax Invoice No", "Tax Invoice Number", "Bill No", "Bill Number", "Inv No"],
   invoiceDate: ["Invoice Date", "Bill Date", "Inv Date", "Date of Invoice"],
   dated: ["Dated", "Date", "Dt"],
-  poNo: ["PO No", "PO Number", "Purchase Order No", "Purchase Order Number", "Buyers Order No", "Buyer Order No", "Buyers Order Number"],
+  poNo: ["PO No", "PO Number", "Purchase Order No", "Purchase Order Number", "Buyers Order No", "Buyer Order No", "Buyers Order Number", "PO Number & Date", "PO No & Date", "Cust Ord No", "Customer Order No", "Customer PO No"],
   vehicleNo: ["Vehicle No", "Vehicle Number", "Motor Vehicle No", "Motor Vehicle Number", "Lorry No", "Truck No"],
   ewayBillNo: ["E Way Bill No", "E Way Bill Number", "E Way Bill"],
   // Known, so that they are not taken for one of the above
-  other: ["OC Number", "OC No", "OC Date", "SO No", "SO Number", "IRN", "IRN Number", "Ack No", "Ack Date", "PO Date", "Order Date", "Order No", "Due Date", "Payment Date",
+  other: ["OC Number", "OC No", "OC Date", "SO No", "SO Number", "IRN", "IRN Number", "Ack No", "Ack Date", "PO Date", "Cust Ord Date", "Customer Order Date", "Delivery Number & Date", "LR No", "LR Dt", "Order Date", "Order No", "Due Date", "Payment Date",
     "Delivery Note", "Delivery Note No", "Delivery Note Date", "Dispatch Doc No", "Reference No", "E Way Bill Date", "Challan No", "Challan Date"],
 };
 export interface LabelledValue { key: string; value: string }
@@ -18,7 +18,7 @@ const plain = (s: string) => compact(s).replace(/0/g, "O").replace(/[1L]/g, "I")
 const ALL = Object.entries(NAMES).flatMap(([key, names]) => names.map((n) => ({ key, name: plain(n) })));
 
 /** The label `text` starts with, and where it ends. Short labels must match exactly: "SO No" is not "PO No". */
-function labelAt(text: string): { key: string; end: number; size: number } | null {
+export function labelAt(text: string): { key: string; end: number; size: number } | null {
   let best: { key: string; end: number; size: number; score: number } | null = null;
   for (const { key, name } of ALL)
     for (let end = 1, size = 0; end <= text.length && size <= name.length; end++) {
